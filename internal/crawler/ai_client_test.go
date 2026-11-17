@@ -32,7 +32,7 @@ const enrichSuccessBody = `{
   }
 }`
 
-// fakeAIEnrich 模拟 AI 模块的 /api/enrich 端点。
+// fakeAIEnrich 模拟经 nginx 暴露的 AI 模块端点（/api/ai/enrich）。
 //
 // 其它路径一律 404，这样客户端如果还在打旧的 /api/ai-article，
 // 测试会以 HTTP 错误的形式失败，而不会假通过。
@@ -63,7 +63,7 @@ func newFakeAIEnrich(t *testing.T) *fakeAIEnrich {
 	}
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("/api/enrich", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/api/ai/enrich", func(w http.ResponseWriter, r *http.Request) {
 		raw, _ := io.ReadAll(r.Body)
 
 		f.mu.Lock()
@@ -168,10 +168,13 @@ func TestAnalyzeArticle(t *testing.T) {
 		// 请求侧：打的是新接口，且请求体是 {title, content}
 		calls, path, title, content, bodyKeys := f.snapshot()
 		if calls != 1 {
-			t.Errorf("/api/enrich 调用次数 = %d, 期望 1", calls)
+			t.Errorf("/api/ai/enrich 调用次数 = %d, 期望 1", calls)
 		}
-		if path != "/api/enrich" {
-			t.Errorf("请求路径 = %q, 期望 %q", path, "/api/enrich")
+		// 采集器经 nginx 访问 AI 模块，请求路径是 /api/ai/enrich
+		// （nginx 规则 location /api/ai/ { proxy_pass http://ai_agent_backend/api/; }
+		//  会把它映射成 AI 模块的 /api/enrich）
+		if path != "/api/ai/enrich" {
+			t.Errorf("请求路径 = %q, 期望 %q", path, "/api/ai/enrich")
 		}
 		if title != "某标题" {
 			t.Errorf("请求 title = %q, 期望 %q", title, "某标题")
@@ -181,7 +184,7 @@ func TestAnalyzeArticle(t *testing.T) {
 		}
 		for _, key := range bodyKeys {
 			if key != "title" && key != "content" {
-				t.Errorf("请求体含多余字段 %q, /api/enrich 只接受 title 与 content", key)
+				t.Errorf("请求体含多余字段 %q, /api/ai/enrich 只接受 title 与 content", key)
 			}
 		}
 	})

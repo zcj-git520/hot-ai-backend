@@ -14,6 +14,13 @@ import (
 )
 
 // AIClient AI 服务统一客户端
+// aiAPIPrefix 是 AI 模块经 nginx 暴露的路径前缀。
+// nginx 规则 location /api/ai/ { proxy_pass http://ai_agent_backend/api/; }
+// 会把 /api/ai/<x> 映射成 AI 模块的 /api/<x>。
+// 采集器配 AIServer.BaseURL = http://127.0.0.1（nginx 入口），
+// 于是 baseURL + aiAPIPrefix + "/enrich" = /api/ai/enrich → AI 模块的 /api/enrich。
+const aiAPIPrefix = "/api/ai"
+
 type AIClient struct {
 	baseURL string
 	model   string
@@ -130,7 +137,7 @@ func (c *AIClient) Translate(ctx context.Context, req TranslateRequest) (*Transl
 	}
 
 	var resp TranslateResponse
-	if err := c.doRequest(ctx, "/api/translate", req, &resp); err != nil {
+	if err := c.doRequest(ctx, aiAPIPrefix+"/translate", req, &resp); err != nil {
 		return nil, err
 	}
 	return &resp, nil
@@ -212,7 +219,7 @@ func (c *AIClient) AnalyzeArticle(ctx context.Context, title, content string) (*
 	}
 
 	var envelope AIEnrichEnvelope
-	if err := c.doRequest(ctx, "/api/enrich", req, &envelope); err != nil {
+	if err := c.doRequest(ctx, aiAPIPrefix+"/enrich", req, &envelope); err != nil {
 		// HTTP 层错误（状态码非 200、网络失败、响应不是合法 JSON）
 		return nil, fmt.Errorf("调用 AI 增强接口失败: %w", err)
 	}
