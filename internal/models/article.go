@@ -70,6 +70,18 @@ type Article struct {
 	Status         int       `gorm:"column:status;default:1;index:idx_status" json:"status"` // 0-待审核, 1-已发布, 2-已删除
 	RejectionReason string   `gorm:"column:rejection_reason;type:varchar(500)" json:"rejection_reason,omitempty"`
 	AccessLevel    int       `gorm:"column:access_level;type:tinyint unsigned;not null;default:2;index:idx_access_level" json:"access_level"` // 0=游客, 1=普通用户, 2=会员
+
+	// AI 审核产出（合并链 article_enrich 一次调用的结果）
+	AIDirectness     string  `gorm:"column:ai_directness;type:varchar(16);not null;default:''" json:"ai_directness,omitempty"`
+	AIRelevanceScore float64 `gorm:"column:ai_relevance_score;type:float;not null;default:0" json:"ai_relevance_score"`
+	AIConfidence     float64 `gorm:"column:ai_confidence;type:float;not null;default:0" json:"ai_confidence"`
+	DepthLevel       string  `gorm:"column:depth_level;type:varchar(16);not null;default:''" json:"depth_level,omitempty"`
+	DepthScore       float64 `gorm:"column:depth_score;type:float;not null;default:0" json:"depth_score"`
+
+	// 采集状态
+	TranslationStatus  string `gorm:"column:translation_status;type:varchar(16);not null;default:''" json:"translation_status,omitempty"`
+	ContentFingerprint string `gorm:"column:content_fingerprint;type:char(64);index:idx_articles_fingerprint" json:"-"`
+
 	CreatedAt      time.Time `gorm:"column:created_at" json:"created_at"`
 	UpdatedAt      time.Time `gorm:"column:updated_at" json:"updated_at"`
 
