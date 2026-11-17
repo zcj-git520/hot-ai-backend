@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/zeromicro/go-zero/core/logx"
@@ -137,8 +138,41 @@ func (c *MinifluxClient) GetLatestEntries(limit int, feedID ...uint64) ([]Entry,
 	return entriesResp.Entries, nil
 }
 
-// FetchEntryContent 获取条目完整内容（使用 fetch-content 接口）
+// FetchEntryContent 获取条目完整内容。
+//
+// 首选 Miniflux 的强制抓取接口（fetch-content），它能让 Miniflux 亲自回源抓取全文。
+// 但生产环境实测大量源站（openai.com 等）带 Cloudflare 人机挑战，
+// Miniflux 的 fetcher 收到 403 → fetch-content 返回 500 → 整篇文章被丢弃。
+// 此时降级为读取 Miniflux 自己轮询 feed 时已经存下的 RSS 正文（GET /v1/entries/{id}）。
 func (c *MinifluxClient) FetchEntryContent(entryID uint64) (string, error) {
+	content, err := c.fetchContentForce(entryID)
+	if err == nil {
+		logx.Infof("成功获取条目完整内容，长度: %d", len(content))
+		return content, nil
+	}
+
+	// 强制抓取失败，降级到已存正文。
+	// fetch-content 的错误更有诊断价值，最终仍然失败时返回它。
+	primaryErr := fmt.Errorf("fetch-content 失败: %w", err)
+	logx.Errorf("强制抓取条目内容失败，降级到已存正文 [entry %d]: %v", entryID, err)
+
+	stored, fallbackErr := c.fetchStoredContent(entryID)
+	if fallbackErr != nil {
+		logx.Errorf("降级获取条目内容失败 [entry %d]: %v", entryID, fallbackErr)
+		return "", primaryErr
+	}
+	if strings.TrimSpace(stored) == "" {
+		logx.Errorf("降级获取的条目内容为空 [entry %d]", entryID)
+		return "", primaryErr
+	}
+
+	logx.Infof("降级获取条目内容成功（使用 Miniflux 已存正文），长度: %d", len(stored))
+
+	return stored, nil
+}
+
+// fetchContentForce 调用 /v1/entries/{id}/fetch-content 强制抓取原文
+func (c *MinifluxClient) fetchContentForce(entryID uint64) (string, error) {
 	url := fmt.Sprintf("%s/v1/entries/%d/fetch-content", c.config.BaseURL, entryID)
 
 	// GET 请求，update_content=true
@@ -183,9 +217,48 @@ func (c *MinifluxClient) FetchEntryContent(entryID uint64) (string, error) {
 		return "", fmt.Errorf("无法获取内容字段")
 	}
 
-	logx.Infof("成功获取条目完整内容，长度: %d", len(content))
-
 	return content, nil
+}
+
+// fetchStoredContent 读取 Miniflux 已存下的条目正文（轮询 feed 时从 RSS 拿到的内容）
+func (c *MinifluxClient) fetchStoredContent(entryID uint64) (string, error) {
+	url := fmt.Sprintf("%s/v1/entries/%d", c.config.BaseURL, entryID)
+
+	req, err := http.NewRequest("GET", url, nil)
+	if err != nil {
+		return "", fmt.Errorf("创建请求失败: %w", err)
+	}
+
+	for k, v := range c.headers {
+		req.Header.Set(k, v)
+	}
+
+	client := &http.Client{Timeout: 30 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("请求失败: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		body, _ := io.ReadAll(resp.Body)
+		return "", fmt.Errorf("HTTP 错误: %d, 响应: %s", resp.StatusCode, string(body))
+	}
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return "", fmt.Errorf("读取响应失败: %w", err)
+	}
+
+	// 只解析 content 字段，避免无关字段解析失败把回退也拖垮
+	var entry struct {
+		Content string `json:"content"`
+	}
+	if err := json.Unmarshal(body, &entry); err != nil {
+		return "", fmt.Errorf("解析响应失败: %w", err)
+	}
+
+	return entry.Content, nil
 }
 
 // GetFeeds 获取所有订阅源
