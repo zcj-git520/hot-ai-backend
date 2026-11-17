@@ -1,0 +1,14 @@
+Name: recruit-svc
+Host: 0.0.0.0
+Port: 8008
+
+DataSource:
+  MySQL:
+    DSN: root:shds@Admin123@tcp(192.168.50.109:13306)/hot_ai?charset=utf8mb4&parseTime=true&loc=Local
+
+Agent: http://localhost:8889
+UseLLM: false
+
+Log:
+  Mode: console
+  Level: info

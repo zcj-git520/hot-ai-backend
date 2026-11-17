@@ -53,5 +53,6 @@ mongodb_data/
 redis_data/
 
 # 可执行文件
-*-svc
+# 注意：不要用 *-svc —— 它会连同 apps/*-svc/ 源码目录一起忽略掉
+# （*.exe / *.exe~ 已在上方覆盖 Windows 编译产物）
 *_server

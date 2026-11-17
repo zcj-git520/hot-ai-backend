@@ -70,15 +70,12 @@ func (s *ProfessionService) GetProfessions(page, pageSize int, categoryID uint, 
 
 // GetProfessionByID 根据 ID 获取职业详情
 func (s *ProfessionService) GetProfessionByID(idStr string) (*models.Profession, error) {
-	id, err := strconv.ParseUint(idStr, 10, 32)
-	if err != nil {
-		return nil, err
+	// 数字就走 ID；不是数字就当 slug / 中文名兜住
+	// （前端职业详情页的 URL 有三种形态：/professions/1、/professions/designer、/professions/设计师）
+	if id, err := strconv.ParseUint(idStr, 10, 32); err == nil {
+		return s.professionRepo.GetByID(uint(id))
 	}
-	profession, err := s.professionRepo.GetByID(uint(id))
-	if err != nil {
-		return nil, err
-	}
-	return profession, nil
+	return s.professionRepo.GetBySlugOrName(idStr)
 }
 
 // CreateProfessionRequest 创建职业请求

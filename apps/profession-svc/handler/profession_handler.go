@@ -92,12 +92,7 @@ func (h *ProfessionHandler) GetProfessionByID(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	_, err := strconv.ParseUint(idStr, 10, 64)
-	if err != nil {
-		httpx.ErrorCtx(r.Context(), w, fmt.Errorf("无效的职业ID"))
-		return
-	}
-
+	// idStr 允许是数字 ID，也可以是 slug / 中文名，具体的解析在 service 层做
 	profession, err := h.professionService.GetProfessionByID(idStr)
 	if err != nil {
 		httpx.ErrorCtx(r.Context(), w, err)

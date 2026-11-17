@@ -1,0 +1,36 @@
+source:
+  id: datawhale-llm-cookbook
+  name: "动手学 LLM 应用开发"
+  type: github
+  enabled: true
+
+github:
+  owner: datawhalechina
+  repo: llm-cookbook
+  branch: main
+  content_root: ""
+
+chapter:
+  # 适配：中文"第X章.md"  与 阿拉伯"1.xxx.md"
+  pattern: "^(?:第[一二三四五六七八九十百]+章[\\.\\-\\s]*|[\\d]+[\\.\\-\\s]).+\\.md$"
+  order_field: filename
+  title_field: h1
+  content_field: body
+  external_links:
+    extract_from: section
+    section_marker: "## 引用"
+    format: markdown_list
+
+path:
+  title: "动手学 LLM 应用开发"
+  difficulty: intermediate
+  description: "本课程基于 Datawhale 开源项目 llm-cookbook，面向 LLM 应用开发者。"
+  estimated_hours: 40
+  cover_image: "https://raw.githubusercontent.com/datawhalechina/llm-cookbook/main/docs/cover.png"
+
+sync:
+  mode: incremental
+  schedule: "0 3 * * 0"
+  field_strategy:
+    system_fields: [title, content, video_url, external_links]
+    preserve_fields: [is_free, order_index, estimated_hours, is_featured, status, access_level]

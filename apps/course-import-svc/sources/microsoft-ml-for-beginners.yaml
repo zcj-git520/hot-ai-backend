@@ -1,0 +1,36 @@
+source:
+  id: microsoft-ml-for-beginners
+  name: "Microsoft ML for Beginners"
+  type: github
+  enabled: true
+
+github:
+  owner: microsoft
+  repo: ML-For-Beginners
+  branch: main
+  content_root: ""
+
+chapter:
+  # microsoft 仓库结构：1-Introduction/README.md, 2-Regression/README.md ... 12-Ethics/README.md
+  pattern: "^\\d+-[A-Za-z][^/]*?/README\\.md$"
+  order_field: filename
+  title_field: h1
+  content_field: body
+  external_links:
+    extract_from: section
+    section_marker: "## 📇 Additional Reading Materials"
+    format: markdown_list
+
+path:
+  title: "Microsoft Machine Learning for Beginners"
+  difficulty: beginner
+  description: "Microsoft 开源的 ML 入门课程（12 周计划）。"
+  estimated_hours: 30
+  cover_image: "https://raw.githubusercontent.com/microsoft/ML-For-Beginners/main/img/ml-for-beginners.png"
+
+sync:
+  mode: incremental
+  schedule: "0 3 * * 0"
+  field_strategy:
+    system_fields: [title, content, video_url, external_links]
+    preserve_fields: [is_free, order_index, estimated_hours, is_featured, status, access_level]

@@ -1,0 +1,36 @@
+source:
+  id: d2l-pytorch
+  name: "D2L — 动手学深度学习 (PyTorch)"
+  type: github
+  enabled: false
+  note: "上游仓库 d2l-ai/d2l-pytorch 已迁移/废弃；保留配置待切换到 d2l-zh 等可用仓库"
+
+github:
+  owner: d2l-ai
+  repo: d2l-zh
+  branch: master
+  content_root: ""
+
+chapter:
+  pattern: "^(?:第[一二三四五六七八九十百]+章[\\.\\-\\s]*|[\\d]+[\\.\\-\\s]).+\\.md$"
+  order_field: filename
+  title_field: h1
+  content_field: body
+  external_links:
+    extract_from: none
+    section_marker: ""
+    format: none
+
+path:
+  title: "动手学深度学习（D2L, PyTorch）"
+  difficulty: advanced
+  description: "李沐《D2L — 动手学深度学习》PyTorch 实践版本。"
+  estimated_hours: 80
+  cover_image: "https://zh.d2l.ai/_static/logo-with-text.png"
+
+sync:
+  mode: incremental
+  schedule: "0 3 * * 0"
+  field_strategy:
+    system_fields: [title, content, video_url, external_links]
+    preserve_fields: [is_free, order_index, estimated_hours, is_featured, status, access_level]

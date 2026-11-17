@@ -162,9 +162,16 @@ func registerRoutes(server *rest.Server, jwtSecret string, learningPathService *
 	})
 
 	// 根据路径slug和章节slug获取章节详情
+	// 注意：这里必须带中间的 "chapters" 字面量。
+	// 原来写成 "/api/learning-paths/:path_slug/:chapter_slug" 时，
+	// 它和上面的 "/api/learning-paths/:path_id/chapters" 在第 4 段冲突
+	// （一个是字面量、一个是参数）。go-zero 的路由树用 map 遍历兄弟节点，
+	// 顺序是随机的，所以请求 "/api/learning-paths/1/chapters" 会有约 1/3 概率
+	// 命中"按 slug 取章节"的 handler，返回"路径不存在"。
+	// 加上字面量后两条路由的第 4 段都是 "chapters"，共享同一个节点，匹配唯一。
 	server.AddRoute(rest.Route{
 		Method:  http.MethodGet,
-		Path:    "/api/learning-paths/:path_slug/:chapter_slug",
+		Path:    "/api/learning-paths/:path_slug/chapters/:chapter_slug",
 		Handler: optAuth(wrapFunc(learningPathHandler.GetChapterBySlug)).ServeHTTP,
 	})
 

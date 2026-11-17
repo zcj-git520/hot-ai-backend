@@ -1,0 +1,28 @@
+Name: course-import-svc
+Host: 0.0.0.0
+Port: 8007
+# 同步可能耗时较长（拉取+解析+入库），给一个 5min 超时避免慢调用被自动 503
+Timeout: 300000
+
+# 数据库配置
+DataSource:
+  MySQL:
+    DSN: root:shds@Admin123@tcp(192.168.50.109:13306)/hot_ai?charset=utf8mb4&parseTime=true&loc=Local
+
+# 同步相关配置
+Sync:
+  Concurrency: 5       # 并发拉取章节数
+  MaxRetries: 3        # 单章节失败重试次数
+  TimeoutSec: 30       # HTTP timeout (秒)
+  SourcesDir: sources  # YAML 源定义目录（相对于运行目录）
+  Enabled: false       # 是否启用内置定时器
+
+# 日志配置
+Log:
+  Mode: console
+  Level: info
+  Encoding: plain
+
+# GitHub Token（可选，缓解 60/小时 匿名限制）
+GitHub:
+  Token: ""

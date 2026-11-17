@@ -10,6 +10,7 @@ import (
 	"hot-ai-backend/internal/types"
 
 	"github.com/zeromicro/go-zero/rest/httpx"
+	"github.com/zeromicro/go-zero/rest/pathvar"
 )
 
 // LearningPathHandler 学习路径处理器
@@ -26,12 +27,19 @@ func NewLearningPathHandler(learningPathService *service.LearningPathService) *L
 
 // getPathValue 获取路径参数（兼容 Go 1.21）
 func getPathValue(r *http.Request, name string) string {
-	// 优先使用 Go 1.22+ PathValue
+	// 优先用 go-zero 路由树解析出来的具名参数（存在 request context 里）
+	if vars := pathvar.Vars(r); vars != nil {
+		if val, ok := vars[name]; ok && val != "" {
+			return val
+		}
+	}
+	// 退回到 Go 1.22+ PathValue
 	val := r.PathValue(name)
 	if val != "" {
 		return val
 	}
-	// 回退：手动从 URL path 中提取最后一个/后的内容
+	// 最后回退：手动从 URL path 中提取最后一个/后的内容
+	// 注意：这只对单参数路由正确，多参数路由请用上面的 pathvar.Vars
 	path := r.URL.Path
 	for i := len(path) - 1; i >= 0; i-- {
 		if path[i] == '/' {

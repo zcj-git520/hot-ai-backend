@@ -73,6 +73,24 @@ func (r *ProfessionRepository) GetByID(id uint) (*models.Profession, error) {
 	return &profession, nil
 }
 
+// GetBySlugOrName 按 slug（优先）或名称获取职业详情。
+// 前端的职业详情页 URL 既可能带数字 ID，也可能带 slug（如 /professions/designer）
+// 甚至中文名（如首页"热门查询"里的 /professions/设计师），这里统一兜住。
+func (r *ProfessionRepository) GetBySlugOrName(key string) (*models.Profession, error) {
+	var profession models.Profession
+	err := database.GetDB().
+		Where("status = ? AND (slug = ? OR name = ?)", 1, key, key).
+		First(&profession).Error
+	if err != nil {
+		return nil, err
+	}
+
+	r.fillProfessionData(&profession)
+	_ = r.IncrementViewCount(profession.ID)
+
+	return &profession, nil
+}
+
 // GetCategories 获取所有启用的职业分类
 func (r *ProfessionRepository) GetCategories() ([]models.ProfessionCategory, error) {
 	var categories []models.ProfessionCategory

@@ -1,0 +1,35 @@
+source:
+  id: datawhale-llm-universe
+  name: "LLM Universe — 天机变 LLM 大模型开发"
+  type: github
+  enabled: true
+
+github:
+  owner: datawhalechina
+  repo: llm-universe
+  branch: main
+  content_root: ""
+
+chapter:
+  pattern: "^(?:第[一二三四五六七八九十百]+章[\\.\\-\\s]*|[\\d]+[\\.\\-\\s]).+\\.md$"
+  order_field: filename
+  title_field: h1
+  content_field: body
+  external_links:
+    extract_from: none
+    section_marker: ""
+    format: none
+
+path:
+  title: "LLM Universe（动手搭建 LLM 应用）"
+  difficulty: intermediate
+  description: "Datawhale llm-universe 项目：从零搭建你的第一个 LLM 应用。"
+  estimated_hours: 35
+  cover_image: "https://raw.githubusercontent.com/datawhalechina/llm-universe/main/docs/cover.png"
+
+sync:
+  mode: incremental
+  schedule: "0 3 * * 0"
+  field_strategy:
+    system_fields: [title, content, video_url, external_links]
+    preserve_fields: [is_free, order_index, estimated_hours, is_featured, status, access_level]
