@@ -106,7 +106,9 @@ func UpdateCrawlerSourceStats(db *gorm.DB, sourceID string, fetchLog *models.Cra
 
 		// 如果连续失败超过最大重试次数，暂停抓取源
 		var source models.CrawlerSource
-		if db.First(&source, sourceID).Error == nil {
+		// 注意：必须写成 "id = ?"，直接传 sourceID 会被 GORM 当成 SQL 片段
+		// 生成 "WHERE src_006" 而报 1054 Unknown column
+		if db.First(&source, "id = ?", sourceID).Error == nil {
 			if source.ConsecutiveFailures >= source.MaxRetries {
 				updates["status"] = models.CrawlerSourceStatusError
 				logx.Errorf("抓取源 %s 连续失败 %d 次，暂停抓取", source.Name, source.ConsecutiveFailures)

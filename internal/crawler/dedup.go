@@ -1,0 +1,63 @@
+package crawler
+
+import (
+	"errors"
+	"strings"
+
+	"hot-ai-backend/internal/models"
+
+	"github.com/go-sql-driver/mysql"
+	"gorm.io/gorm"
+)
+
+// ArticleURLUniqueKey articles 表上 original_url 的唯一索引名（见 migrations/022_dedupe_articles.sql）
+const ArticleURLUniqueKey = "uk_article_original_url"
+
+// articleExistsByURL 判断该原文链接的文章是否已经入库。
+//
+// 背景：抓取器每轮都会重新拉取 Miniflux feed 的最新条目——已读条目同样会被再次返回
+// （GetFeedEntries 的 status=unread 过滤被注释掉了），而 MarkFeedAsRead 并不能阻止重复拉取。
+// 入库前若不做幂等检查，同一篇文章每轮都会被重新插入一次
+// （生产环境实测：同一 URL 一天被插入 21 次，抽样 500 条中 409 条是重复的）。
+func articleExistsByURL(db *gorm.DB, originalURL string) (bool, error) {
+	if db == nil {
+		return false, nil
+	}
+
+	originalURL = strings.TrimSpace(originalURL)
+	if originalURL == "" {
+		return false, nil
+	}
+
+	var count int64
+	if err := db.Model(&models.Article{}).
+		Where("original_url = ?", originalURL).
+		Count(&count).Error; err != nil {
+		return false, err
+	}
+
+	return count > 0, nil
+}
+
+// isDuplicateEntryError 判断是否为 MySQL 唯一键冲突（错误码 1062）
+func isDuplicateEntryError(err error) bool {
+	if err == nil {
+		return false
+	}
+
+	var mysqlErr *mysql.MySQLError
+	if errors.As(err, &mysqlErr) {
+		return mysqlErr.Number == 1062
+	}
+
+	return strings.Contains(err.Error(), "Duplicate entry")
+}
+
+// isDuplicateURLKeyError 判断唯一键冲突是否发生在 original_url 上。
+// 只有这个冲突可以当成"文章已存在"安静跳过；其它唯一键（如 uk_title）冲突是真实错误。
+func isDuplicateURLKeyError(err error) bool {
+	if !isDuplicateEntryError(err) {
+		return false
+	}
+	return strings.Contains(err.Error(), ArticleURLUniqueKey)
+}

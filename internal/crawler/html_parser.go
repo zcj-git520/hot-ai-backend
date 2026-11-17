@@ -85,6 +85,10 @@ func ParseArticleDetail(htmlContent string, articleURL string, rules map[string]
 
 	article := make(map[string]interface{})
 
+	// 0. 记录原文链接：URL 是文章入库的幂等键（同一链接只入库一次），
+	//    缺失会导致 HTML 源的文章无法去重。
+	article["original_url"] = articleURL
+
 	// 1. 提取标题
 	titleSelector := ".title"
 	if rules != nil {

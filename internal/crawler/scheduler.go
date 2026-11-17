@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -58,10 +59,12 @@ func ExecuteFetchTasks(ctx context.Context, c CrawlerConf, db *gorm.DB, aiClient
 	logx.Info("开始执行抓取任务...")
 
 	// 1. 从数据库读取活跃的抓取源（按优先级排序）
+	// 只取 html 类型：rss 类型的源由 Miniflux 负责抓取，
+	// 走传统 HTML 流程会因为拿不到文章列表而存进空文章。
 	var sources []models.CrawlerSource
 	now := time.Now()
-	err := db.Where("status = ? AND (next_fetch_at IS NULL OR next_fetch_at <= ?)",
-		models.CrawlerSourceStatusActive, now).
+	err := db.Where("status = ? AND source_type = ? AND (next_fetch_at IS NULL OR next_fetch_at <= ?)",
+		models.CrawlerSourceStatusActive, models.CrawlerSourceTypeHTML, now).
 		Order("priority DESC, id").
 		Limit(c.Crawler.ConcurrentFetch). // 限制并发数量
 		Find(&sources).Error
@@ -190,7 +193,9 @@ func sendHTTPRequest(ctx context.Context, source models.CrawlerSource) (*http.Re
 		},
 	}
 
-	req, err := http.NewRequestWithContext(ctx, string(source.FetchMethod), source.URL, nil)
+	// fetch_method 在库里存的是小写 'get'/'post'，而 HTTP 方法名必须大写，
+	// 否则服务端会直接返回 400 Bad Request
+	req, err := http.NewRequestWithContext(ctx, strings.ToUpper(string(source.FetchMethod)), source.URL, nil)
 	if err != nil {
 		return nil, fmt.Errorf("创建请求失败：%w", err)
 	}
@@ -322,7 +327,7 @@ func processHTMLSource(ctx context.Context, c CrawlerConf, db *gorm.DB, source m
 
 		// 补充元数据并转换为 models.Article
 		articleData := map[string]interface{}{
-			"source_id":   fmt.Sprintf("%d", source.ID),
+			"source_id":   fmt.Sprintf("%s", source.ID),
 			"source_name": source.Name,
 			"category":    source.Category,
 		}
@@ -436,8 +441,11 @@ func fetchArticleDetail(ctx context.Context, source models.CrawlerSource, link A
 // updateCrawlerSource 更新抓取源状态
 func updateCrawlerSource(db *gorm.DB, sourceID string, fetchLog *models.CrawlerFetchLog) {
 	updates := map[string]interface{}{
-		"last_fetch_at":    gorm.Expr("NOW()"),
-		"next_fetch_at":    gorm.Expr("DATE_ADD(NOW(), INTERVAL @fetch_interval SECOND)", gorm.Expr("@fetch_interval = (SELECT fetch_interval FROM (SELECT fetch_interval FROM crawler_sources WHERE id = ?) AS tmp)"), sourceID),
+		"last_fetch_at": gorm.Expr("NOW()"),
+		// 注意：不能用 @fetch_interval 这种原始 SQL 变量绑定，GORM 无法把
+		// clause.Expr 当查询参数传，报 "unsupported type clause.Expr, a struct"。
+		// 直接用子查询取该源自己的 fetch_interval。
+		"next_fetch_at":    gorm.Expr("DATE_ADD(NOW(), INTERVAL (SELECT fetch_interval FROM crawler_sources WHERE id = ?) SECOND)", sourceID),
 		"last_status_code": fetchLog.StatusCode,
 		"total_fetches":    gorm.Expr("total_fetches + 1"),
 	}
@@ -456,7 +464,9 @@ func updateCrawlerSource(db *gorm.DB, sourceID string, fetchLog *models.CrawlerF
 
 		// 如果连续失败超过一定次数，暂停抓取源
 		var source models.CrawlerSource
-		if db.First(&source, sourceID).Error == nil {
+		// 注意：必须写成 "id = ?"，直接传 sourceID 会被 GORM 当成 SQL 片段
+		// 生成 "WHERE src_006" 而报 1054 Unknown column
+		if db.First(&source, "id = ?", sourceID).Error == nil {
 			if source.ConsecutiveFailures >= source.MaxRetries {
 				updates["status"] = models.CrawlerSourceStatusError
 			}
@@ -550,14 +560,24 @@ func fetchArticlesFromMinifluxFeed(ctx context.Context, client *MinifluxClient, 
 
 		logx.Infof("[%d/%d] 处理文章: %s", i+1, len(entries), entry.Title)
 
+		// 幂等检查：已入库的原文链接直接跳过，省掉正文抓取和 AI 调用。
+		// Miniflux 的已读条目仍会被再次返回（GetFeedEntries 的 status=unread 过滤被注释掉了），
+		// 而 MarkFeedAsRead 并不能阻止重复拉取，所以这里必须自己判重。
+		if exists, err := articleExistsByURL(getDatabaseConnection(), entry.URL); err != nil {
+			logx.Errorf("检查文章是否已存在失败 [%s]: %v", entry.URL, err)
+		} else if exists {
+			logx.Infof("文章已入库，跳过: %s", entry.URL)
+			continue
+		}
+
 		// 方法1: 使用 Miniflux 的 fetch-content API
 		fullEntry, err := client.FetchEntryContent(entry.ID)
 		if err != nil {
-			logx.Info("获取文章内容失败 [%s]: %v", entry.Title, err)
+			logx.Infof("获取文章内容失败 [%s]: %v", entry.Title, err)
 			continue
 		}
 		if len(fullEntry) < 100 {
-			logx.Info("文章内容过短 [%s]: %s", entry.Title, fullEntry)
+			logx.Infof("文章内容过短 [%s]: %s", entry.Title, fullEntry)
 			continue
 		}
 

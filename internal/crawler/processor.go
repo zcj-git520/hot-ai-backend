@@ -4,6 +4,7 @@ import (
 	"context"
 	"hot-ai-backend/internal/models"
 	"html"
+	"net/url"
 	"regexp"
 	"strings"
 	"time"
@@ -23,7 +24,16 @@ func ProcessAndStoreArticle(ctx context.Context, article models.Article, db *gor
 		return nil
 	}
 
-	// 2. 处理内容（RSS 源跳过清洗）
+	// 2. 幂等检查：同一原文链接已入库则直接跳过。
+	//    放在 AI 分析/翻译之前，既避免重复文章，也省掉一次昂贵的模型调用。
+	if exists, err := articleExistsByURL(db, article.OriginalURL); err != nil {
+		logx.Errorf("检查文章是否已存在失败: %v", err)
+	} else if exists {
+		logx.Infof("文章已存在，跳过入库: %s", article.OriginalURL)
+		return nil
+	}
+
+	// 3. 处理内容（RSS 源跳过清洗）
 	if !isRSS {
 		// HTML 源需要清洗内容
 		article.Content = cleanContent(article.Content)
@@ -35,7 +45,7 @@ func ProcessAndStoreArticle(ctx context.Context, article models.Article, db *gor
 	if isWechatPlaceholder(article.Content) {
 		article.Content = "当前微信文章抓取受反爬机制影响，无法获取正文，请查看原文查看"
 	}
-	// 3. AI文章分析（优先进行，判断是否AI相关）
+	// 4. AI文章分析（优先进行，判断是否AI相关）
 	var aiResult *AIArticleResponse
 	if aiClient != nil {
 		result, _, _ := aiClient.AnalyzeArticleAndSkip(ctx, article.Title, article.Content)
@@ -50,7 +60,7 @@ func ProcessAndStoreArticle(ctx context.Context, article models.Article, db *gor
 		}
 	}
 
-	// 4. 仅对AI相关文章进行翻译
+	// 5. 仅对AI相关文章进行翻译
 	if aiClient != nil && aiResult != nil {
 		err := aiClient.TranslateArticle(ctx, &article)
 		if err != nil {
@@ -59,7 +69,7 @@ func ProcessAndStoreArticle(ctx context.Context, article models.Article, db *gor
 		logx.Infof("文章翻译成功")
 	}
 
-	// 5. 提取标签（从 article.Tags 切片和AI分析结果）
+	// 6. 提取标签（从 article.Tags 切片和AI分析结果）
 	var tags []string
 	if len(article.Tags) > 0 {
 		tags = make([]string, len(article.Tags))
@@ -70,28 +80,25 @@ func ProcessAndStoreArticle(ctx context.Context, article models.Article, db *gor
 		tags = append(tags, aiResult.Keywords...)
 	}
 
-	// 6. 检查数据库连接
+	// 7. 检查数据库连接
 	if db == nil {
 		logx.Error("数据库连接未初始化")
 		return nil
 	}
 
-	// 7. 获取或创建来源
+	// 8. 获取或创建来源
 	sourceName := article.SourceName
 	if sourceName == "" {
 		sourceName = "未知来源"
 	}
-	sourceURL := article.OriginalURL
-	if sourceURL == "" {
-		sourceURL = "http://unknown.com"
-	}
+	sourceURL := sourceDomainFromURL(article.OriginalURL)
 	source, err := createOrUpdateSource(db, sourceName, sourceURL)
 	if err != nil {
 		logx.Errorf("创建/更新来源失败: %v", err)
 		return err
 	}
 
-	// 8. 准备文章数据
+	// 9. 准备文章数据
 	now := time.Now()
 	publishedAt := now
 	if !article.PublishedAt.IsZero() {
@@ -122,13 +129,18 @@ func ProcessAndStoreArticle(ctx context.Context, article models.Article, db *gor
 		article.Status = 1 // 1-已发布
 	}
 
-	// 9. 创建文章
+	// 10. 创建文章
 	if err := db.Create(&article).Error; err != nil {
+		// 并发场景下的兜底：唯一键冲突说明同一原文链接已被别的协程插入，静默跳过
+		if isDuplicateURLKeyError(err) {
+			logx.Infof("文章已存在（唯一键冲突），跳过入库: %s", article.OriginalURL)
+			return nil
+		}
 		logx.Errorf("创建文章失败: %v", err)
 		return err
 	}
 
-	// 10. 创建文章统计
+	// 11. 创建文章统计
 	stats := &models.ArticleStats{
 		ArticleID:    article.ID,
 		ViewCount:    0,
@@ -137,7 +149,7 @@ func ProcessAndStoreArticle(ctx context.Context, article models.Article, db *gor
 	}
 	db.Create(stats)
 
-	// 11. 处理标签关联
+	// 12. 处理标签关联
 	if len(tags) > 0 {
 		processArticleTags(db, article.ID, tags)
 	}
@@ -311,6 +323,28 @@ func getAndUpdateCategoryCounter() int {
 	return categoryCounter
 }
 
+// sourceDomainFromURL 从原文链接提取来源域名。
+//
+// 不能直接用整条链接当 domain：sources.domain 只有 varchar(200)，
+// 长链接会插入失败；而且每篇文章都会新建一行来源，来源表会随文章数膨胀。
+// 去掉 www. 前缀，与 sources 表里种子数据的域名写法保持一致（同一个站点只留一行来源）。
+func sourceDomainFromURL(originalURL string) string {
+	originalURL = strings.TrimSpace(originalURL)
+	if originalURL == "" {
+		return "unknown.com"
+	}
+
+	if parsed, err := url.Parse(originalURL); err == nil && parsed.Host != "" {
+		host := parsed.Host
+		if strings.HasPrefix(host, "www.") {
+			host = strings.TrimPrefix(host, "www.")
+		}
+		return host
+	}
+
+	return "unknown.com"
+}
+
 // createOrUpdateSource 创建或更新来源
 func createOrUpdateSource(db *gorm.DB, name, domain string) (*models.Source, error) {
 	var source models.Source
@@ -340,11 +374,15 @@ func createOrUpdateSource(db *gorm.DB, name, domain string) (*models.Source, err
 
 // processArticleTags 处理文章标签关联
 func processArticleTags(db *gorm.DB, articleID uint, tags []string) {
+	// 标签名可能重复（article.Tags 与 AI 关键词会重叠），先去重，
+	// 否则 article_tag_relation 主键 (article_id, tag_id) 会撞 1062 Duplicate entry
+	seen := make(map[string]bool, len(tags))
 	for _, tagName := range tags {
 		tagName = strings.TrimSpace(tagName)
-		if tagName == "" {
+		if tagName == "" || seen[tagName] {
 			continue
 		}
+		seen[tagName] = true
 
 		// 获取或创建标签
 		var tag models.Tag
@@ -366,13 +404,13 @@ func processArticleTags(db *gorm.DB, articleID uint, tags []string) {
 			continue
 		}
 
-		// 创建文章标签关联
+		// 创建文章标签关联（用 upsert，已存在则跳过）
 		relation := models.ArticleTagRelation{
 			ArticleID: articleID,
 			TagID:     tag.ID,
 		}
 
-		if err := db.Create(&relation).Error; err != nil {
+		if err := db.FirstOrCreate(&relation, relation).Error; err != nil {
 			logx.Errorf("创建文章标签关联失败: %v", err)
 		}
 	}
