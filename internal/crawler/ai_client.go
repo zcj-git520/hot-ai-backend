@@ -35,22 +35,39 @@ type TranslateResponse struct {
 }
 
 // AIArticleRequest AI文章分析请求
+// 对应 /api/enrich 的请求体，只需 title 与 content；
+// model 仅供旧的 /api/ai-article 使用，新接口会忽略它，故不填充。
 type AIArticleRequest struct {
 	Title   string `json:"title"`
 	Content string `json:"content"`
-	Model   string `json:"model"`
+	Model   string `json:"model,omitempty"`
 }
 
 // AIArticleResponse AI文章分析响应
+// 对应 /api/enrich 统一契约里 data 字段的内容。
 type AIArticleResponse struct {
-	Category     string   `json:"category"`      // 分类结果：动态/学习/工具/职业
-	Confidence   float64  `json:"confidence"`     // 置信度 (0-1)
-	Reason       string   `json:"reason"`         // 分类理由
-	IsAIRelated  bool     `json:"is_ai_related"` // 是否AI相关内容
-	KeyPoints    []string `json:"key_points"`    // 核心要点列表
-	Summary      string   `json:"summary"`       // 文章摘要
-	Keywords     []string `json:"keywords"`       // 关键词列表
-	Model        string   `json:"model"`
+	Category         string   `json:"category"`           // 分类结果：动态/学习/工具/职业
+	Confidence       float64  `json:"confidence"`         // 置信度 (0-1)
+	Reason           string   `json:"reason"`             // 分类理由
+	IsAIRelated      bool     `json:"is_ai_related"`      // 是否AI相关内容
+	AIDirectness     string   `json:"ai_directness"`      // AI相关度：direct/indirect/unrelated
+	AIRelevanceScore float64  `json:"ai_relevance_score"` // AI相关性评分 (0-1)
+	DepthLevel       string   `json:"depth_level"`        // 深度等级：surface/technical/research
+	DepthScore       float64  `json:"depth_score"`        // 深度评分 (0-1)
+	KeyPoints        []string `json:"key_points"`         // 核心要点列表
+	Summary          string   `json:"summary"`            // 文章摘要
+	Keywords         []string `json:"keywords"`           // 关键词列表
+	Model            string   `json:"model"`
+}
+
+// AIEnrichEnvelope /api/enrich 的统一契约信封 {code, message, data}
+//
+// 注意：/api/enrich 出错时 HTTP 状态码仍是 200，错误码在 code 字段里，
+// 所以调用方必须先判 code 再取 data。
+type AIEnrichEnvelope struct {
+	Code    int                `json:"code"`
+	Message string             `json:"message"`
+	Data    *AIArticleResponse `json:"data"`
 }
 
 // NewAIClient 创建 AI 服务统一客户端
@@ -171,6 +188,11 @@ func (c *AIClient) TranslateArticle(ctx context.Context, article *models.Article
 }
 
 // AnalyzeArticle 分析文章
+//
+// 调用 AI 模块的统一契约接口 /api/enrich：请求体 {title, content}，
+// 响应是信封 {code, message, data}。
+// ⚠ 业务错误时 HTTP 状态码仍是 200，错误码在信封的 code 字段里，
+// 所以必须先判 code 再取 data，否则会把 data: null 当成正常结果。
 func (c *AIClient) AnalyzeArticle(ctx context.Context, title, content string) (*AIArticleResponse, error) {
 	if title == "" && content == "" {
 		return nil, fmt.Errorf("标题和内容不能同时为空")
@@ -183,17 +205,28 @@ func (c *AIClient) AnalyzeArticle(ctx context.Context, title, content string) (*
 		analyzeContent = string(runes[:2000])
 	}
 
+	// /api/enrich 只认 title 与 content，不传 model
 	req := AIArticleRequest{
 		Title:   title,
 		Content: analyzeContent,
-		Model:   c.model,
 	}
 
-	var resp AIArticleResponse
-	if err := c.doRequest(ctx, "/api/ai-article", req, &resp); err != nil {
-		return nil, err
+	var envelope AIEnrichEnvelope
+	if err := c.doRequest(ctx, "/api/enrich", req, &envelope); err != nil {
+		// HTTP 层错误（状态码非 200、网络失败、响应不是合法 JSON）
+		return nil, fmt.Errorf("调用 AI 增强接口失败: %w", err)
 	}
-	return &resp, nil
+
+	// 业务错误：HTTP 200 但信封里的 code 非 200
+	if envelope.Code != 200 {
+		return nil, fmt.Errorf("AI 服务业务错误: code=%d, message=%s", envelope.Code, envelope.Message)
+	}
+
+	if envelope.Data == nil {
+		return nil, fmt.Errorf("AI 服务返回空数据: code=%d, message=%s", envelope.Code, envelope.Message)
+	}
+
+	return envelope.Data, nil
 }
 
 // AnalyzeArticleAndSkip 如果文章非AI相关则返回true（应跳过）
