@@ -2,6 +2,8 @@ package crawler
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"hot-ai-backend/internal/models"
 	"html"
 	"net/url"
@@ -45,6 +47,20 @@ func ProcessAndStoreArticle(ctx context.Context, article models.Article, db *gor
 	if isWechatPlaceholder(article.Content) {
 		article.Content = "当前微信文章抓取受反爬机制影响，无法获取正文，请查看原文查看"
 	}
+
+	// 3.5 语义去重：同一篇文章的不同 URL（追踪参数、镜像站）正文一样，指纹相同。
+	//     放在 AI 分析之前，命中就省掉一次昂贵的模型调用。
+	fingerprint := contentFingerprint(article.Content)
+	if fingerprint != "" {
+		exists, err := articleExistsByFingerprint(db, fingerprint)
+		if err != nil {
+			logx.Errorf("检查内容指纹失败: %v", err)
+		} else if exists {
+			logx.Infof("内容指纹重复（同一文章的不同 URL），跳过入库: %s", article.OriginalURL)
+			return nil
+		}
+	}
+
 	// 4. AI文章分析（优先进行，判断是否AI相关）
 	var aiResult *AIArticleResponse
 	if aiClient != nil {
@@ -57,16 +73,24 @@ func ProcessAndStoreArticle(ctx context.Context, article models.Article, db *gor
 			if aiResult.Summary != "" {
 				article.Summary = aiResult.Summary
 			}
+			// 审核产出落库（合并链带回来的新字段）
+			article.AIDirectness = aiResult.AIDirectness
+			article.AIRelevanceScore = aiResult.AIRelevanceScore
+			article.AIConfidence = aiResult.Confidence
+			article.DepthLevel = aiResult.DepthLevel
+			article.DepthScore = aiResult.DepthScore
 		}
 	}
 
 	// 5. 仅对AI相关文章进行翻译
 	if aiClient != nil && aiResult != nil {
-		err := aiClient.TranslateArticle(ctx, &article)
+		titleOK, summaryOK, contentOK, err := aiClient.TranslateArticle(ctx, &article)
 		if err != nil {
 			logx.Errorf("翻译文章失败: %v", err)
+		} else {
+			logx.Infof("文章翻译成功")
 		}
-		logx.Infof("文章翻译成功")
+		article.TranslationStatus = translationStatus(titleOK, summaryOK, contentOK, containsChinese(article.Content))
 	}
 
 	// 6. 提取标签（从 article.Tags 切片和AI分析结果）
@@ -128,6 +152,9 @@ func ProcessAndStoreArticle(ctx context.Context, article models.Article, db *gor
 	if article.Status == 0 {
 		article.Status = 1 // 1-已发布
 	}
+	// 正文指纹在清洗后、AI 分析前算好（3.5），这里落库。
+	// 用清洗后的原文算，不受翻译影响，保证同一篇文章不同 URL 指纹稳定。
+	article.ContentFingerprint = fingerprint
 
 	// 10. 创建文章
 	if err := db.Create(&article).Error; err != nil {
@@ -414,4 +441,65 @@ func processArticleTags(db *gorm.DB, articleID uint, tags []string) {
 			logx.Errorf("创建文章标签关联失败: %v", err)
 		}
 	}
+}
+
+// 译文状态
+const (
+	// TranslationStatusOK 正文已是可读的中文（原文即中文，或翻译成功）
+	TranslationStatusOK = "ok"
+	// TranslationStatusPartial 部分翻译成功（例如标题译好了、正文没译好）
+	TranslationStatusPartial = "partial"
+	// TranslationStatusFailed 翻译失败
+	TranslationStatusFailed = "failed"
+	// TranslationStatusUnknown 存量数据，状态未知（迁移 024 打的标记）
+	TranslationStatusUnknown = "unknown"
+)
+
+var (
+	// 去掉 HTML 标签，用于算指纹
+	reHTMLTag = regexp.MustCompile(`(?s)<[^>]*>`)
+	// 中日韩统一表意文字
+	reCJK = regexp.MustCompile(`[\x{4e00}-\x{9fff}]`)
+)
+
+// contentFingerprint 计算正文的语义指纹。
+//
+// 目的是识别"同一篇文章的不同 URL"——带 UTM 追踪参数、镜像站、
+// 同一篇文章被两个源同时收录时，original_url 不同但正文一样。
+// 做法是去掉 HTML 标签与所有空白后取 sha256。
+func contentFingerprint(content string) string {
+	cleaned := reHTMLTag.ReplaceAllString(content, "")
+	cleaned = strings.Join(strings.Fields(cleaned), "")
+	if cleaned == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(cleaned))
+	return hex.EncodeToString(sum[:])
+}
+
+// containsChinese 判断文本是否含中文。
+// 用来判断"原文本来就是中文"（不需要翻译）还是"翻译后应是中文但没译成功"。
+func containsChinese(text string) bool {
+	return reCJK.MatchString(text)
+}
+
+// translationStatus 根据三段（标题/摘要/正文）的翻译结果和正文是否已是中文，
+// 汇总出一个译文状态。
+//
+// 标题是文章的唯一标识，标题翻译失败等于整篇翻译失败（TranslateArticle 也会
+// 直接返回错误），所以标题失败一律记 failed；标题成功但摘要/正文有一段没译好，
+// 记 partial；三段都译好、或者原文本来就是中文，记 ok。
+func translationStatus(titleOK, summaryOK, contentOK, contentChinese bool) string {
+	if contentChinese {
+		// 原文就是中文，无需翻译
+		return TranslationStatusOK
+	}
+	if !titleOK {
+		// 标题没译好，这一篇的译文不可用
+		return TranslationStatusFailed
+	}
+	if titleOK && summaryOK && contentOK {
+		return TranslationStatusOK
+	}
+	return TranslationStatusPartial
 }

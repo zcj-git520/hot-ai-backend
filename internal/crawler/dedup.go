@@ -39,6 +39,26 @@ func articleExistsByURL(db *gorm.DB, originalURL string) (bool, error) {
 	return count > 0, nil
 }
 
+// articleExistsByFingerprint 判断是否已有正文指纹相同的文章。
+//
+// 022 迁移加的 original_url 唯一索引只能挡住"同一个 URL 重复入库"，
+// 但同一篇文章被不同源收录、或带 UTM 追踪参数时，URL 不同正文相同，
+// 仍会重复入库。指纹按"去标签去空白后的正文"算，与 URL 无关。
+func articleExistsByFingerprint(db *gorm.DB, fingerprint string) (bool, error) {
+	if db == nil || fingerprint == "" {
+		return false, nil
+	}
+
+	var count int64
+	if err := db.Model(&models.Article{}).
+		Where("content_fingerprint = ?", fingerprint).
+		Count(&count).Error; err != nil {
+		return false, err
+	}
+
+	return count > 0, nil
+}
+
 // isDuplicateEntryError 判断是否为 MySQL 唯一键冲突（错误码 1062）
 func isDuplicateEntryError(err error) bool {
 	if err == nil {

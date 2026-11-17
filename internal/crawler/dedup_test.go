@@ -191,6 +191,11 @@ func TestProcessAndStoreArticleInsertsNewArticle(t *testing.T) {
 		WithArgs(url).
 		WillReturnRows(sqlmock.NewRows([]string{"count(*)"}).AddRow(0))
 
+	// 正文指纹查重（同一篇文章的不同 URL 靠它挡住）
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT count(*)")).
+		WithArgs(contentFingerprint("正文内容")).
+		WillReturnRows(sqlmock.NewRows([]string{"count(*)"}).AddRow(0))
+
 	// 来源表：查不到则新建（domain 取 URL 的 host，不是整条链接）
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT * FROM `sources` WHERE domain = ?")).
 		WithArgs("example.com").
@@ -198,7 +203,7 @@ func TestProcessAndStoreArticleInsertsNewArticle(t *testing.T) {
 	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO `sources`")).
 		WillReturnResult(sqlmock.NewResult(7, 1))
 
-	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO `articles`")).
+	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO `articles`")+".*"+regexp.QuoteMeta("`content_fingerprint`")).
 		WillReturnResult(sqlmock.NewResult(1, 1))
 
 	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO `article_stats`")).
@@ -218,5 +223,39 @@ func TestProcessAndStoreArticleInsertsNewArticle(t *testing.T) {
 
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Errorf("未满足的 SQL 期望: %v", err)
+	}
+}
+
+// TestProcessAndStoreArticleSkipsDuplicateFingerprint 正文指纹重复必须跳过入库。
+//
+// original_url 唯一索引只能挡住"同一个 URL 重复入库"；同一篇文章被两个源收录、
+// 或带 UTM 追踪参数时，URL 不同但正文一样，靠正文指纹挡住。
+func TestProcessAndStoreArticleSkipsDuplicateFingerprint(t *testing.T) {
+	const url = "https://example.com/same-article?utm_source=rss"
+
+	db, mock := newMockDB(t)
+
+	// URL 没入过库，但正文指纹已经存在
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT count(*)")).
+		WithArgs(url).
+		WillReturnRows(sqlmock.NewRows([]string{"count(*)"}).AddRow(0))
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT count(*)")).
+		WithArgs(contentFingerprint("正文内容")).
+		WillReturnRows(sqlmock.NewRows([]string{"count(*)"}).AddRow(1))
+
+	article := models.Article{
+		Title:       "同一篇文章",
+		Content:     "正文内容",
+		Summary:     "摘要",
+		OriginalURL: url,
+		SourceName:  "AI | THE VERGE",
+	}
+
+	if err := ProcessAndStoreArticle(context.Background(), article, db, true, nil); err != nil {
+		t.Fatalf("ProcessAndStoreArticle 返回错误: %v", err)
+	}
+
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Errorf("指纹重复的文章应被跳过，不应有 INSERT；未满足的 SQL 期望: %v", err)
 	}
 }

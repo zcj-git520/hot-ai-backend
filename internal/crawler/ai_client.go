@@ -143,9 +143,13 @@ func (c *AIClient) Translate(ctx context.Context, req TranslateRequest) (*Transl
 	return &resp, nil
 }
 
-// TranslateArticle 翻译文章标题和内容
-func (c *AIClient) TranslateArticle(ctx context.Context, article *models.Article) error {
-	// 翻译标题
+// TranslateArticle 翻译文章的标题、摘要与正文。
+// 返回值 (titleOK, summaryOK, contentOK, err)：
+// 标题翻译失败会直接返回错误（标题是文章的唯一标识，译坏了不该入库）；
+// 摘要与正文翻译失败只记录不中断 —— 正文可能很长，偶发失败不该丢掉整篇。
+func (c *AIClient) TranslateArticle(ctx context.Context, article *models.Article) (bool, bool, bool, error) {
+	titleOK, summaryOK, contentOK := false, false, false
+
 	if article.Title != "" {
 		resp, err := c.Translate(ctx, TranslateRequest{
 			Content: article.Title,
@@ -153,15 +157,15 @@ func (c *AIClient) TranslateArticle(ctx context.Context, article *models.Article
 		})
 		if err != nil {
 			logx.Errorf("翻译标题失败: %v", err)
-			return err
+			return titleOK, summaryOK, contentOK, err
 		}
 		if resp.Success {
 			// 直接使用翻译结果存储到 Title 字段
 			article.Title = resp.TranslatedText
+			titleOK = true
 		}
 	}
 
-	// 翻译摘要
 	if article.Summary != "" {
 		resp, err := c.Translate(ctx, TranslateRequest{
 			Content: article.Summary,
@@ -172,10 +176,10 @@ func (c *AIClient) TranslateArticle(ctx context.Context, article *models.Article
 		} else if resp.Success {
 			// 直接使用翻译结果存储到 Summary 字段
 			article.Summary = resp.TranslatedText
+			summaryOK = true
 		}
 	}
 
-	// 翻译内容
 	if article.Content != "" {
 		resp, err := c.Translate(ctx, TranslateRequest{
 			Content: article.Content,
@@ -183,15 +187,14 @@ func (c *AIClient) TranslateArticle(ctx context.Context, article *models.Article
 		})
 		if err != nil {
 			logx.Errorf("翻译内容失败: %v", err)
-			return nil
-		}
-		if resp.Success {
+		} else if resp.Success {
 			// 直接使用翻译结果存储到 Content 字段
 			article.Content = resp.TranslatedText
+			contentOK = true
 		}
 	}
 
-	return nil
+	return titleOK, summaryOK, contentOK, nil
 }
 
 // AnalyzeArticle 分析文章
