@@ -146,9 +146,13 @@ func (c *MinifluxClient) GetLatestEntries(limit int, feedID ...uint64) ([]Entry,
 // 此时降级为读取 Miniflux 自己轮询 feed 时已经存下的 RSS 正文（GET /v1/entries/{id}）。
 func (c *MinifluxClient) FetchEntryContent(entryID uint64) (string, error) {
 	content, err := c.fetchContentForce(entryID)
-	if err == nil {
+	if err == nil && strings.TrimSpace(content) != "" {
 		logx.Infof("成功获取条目完整内容，长度: %d", len(content))
 		return content, nil
+	}
+	if err == nil {
+		// 强制抓取返回 200 但正文为空 —— 等同于失败，降级比返回空正文有用
+		err = fmt.Errorf("强制抓取返回空正文")
 	}
 
 	// 强制抓取失败，降级到已存正文。

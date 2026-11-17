@@ -171,6 +171,29 @@ func TestFetchEntryContent(t *testing.T) {
 		}
 	})
 
+	t.Run("强制抓取返回空正文时回退到已存正文", func(t *testing.T) {
+		f := newFakeMiniflux(t)
+		f.fetchStatus = http.StatusOK
+		f.fetchBody = `{"id":42,"content":""}`
+		f.entryStatus = http.StatusOK
+		f.entryBody = `{"id":42,"content":"<p>RSS 自带的正文</p>"}`
+
+		client := NewMinifluxClient(f.server.URL, testAPIKey)
+		got, err := client.FetchEntryContent(entryID)
+		if err != nil {
+			t.Fatalf("FetchEntryContent 返回错误: %v", err)
+		}
+
+		const want = "<p>RSS 自带的正文</p>"
+		if got != want {
+			t.Errorf("内容 = %q, 期望 %q", got, want)
+		}
+
+		if _, entryCalls := f.counts(); entryCalls != 1 {
+			t.Errorf("回退端点 /v1/entries/%d 调用次数 = %d, 期望 1", entryID, entryCalls)
+		}
+	})
+
 	t.Run("强制抓取与回退都失败时返回 fetch-content 的错误", func(t *testing.T) {
 		f := newFakeMiniflux(t)
 		f.fetchStatus = http.StatusInternalServerError
