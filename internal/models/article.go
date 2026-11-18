@@ -78,6 +78,16 @@ type Article struct {
 	DepthLevel       string  `gorm:"column:depth_level;type:varchar(16);not null;default:''" json:"depth_level,omitempty"`
 	DepthScore       float64 `gorm:"column:depth_score;type:float;not null;default:0" json:"depth_score"`
 
+	// ── AI 编辑层 ──────────────────────────────────────────────
+	// KeyPoints AI 编辑按语要点（前台「编辑按语」渲染，最多 3 条）
+	KeyPoints JSONStringList `gorm:"column:key_points;type:json" json:"key_points,omitempty"`
+	// AIReason AI 的判断理由
+	AIReason string `gorm:"column:ai_reason;type:varchar(500)" json:"ai_reason,omitempty"`
+	// Keywords AI 提取的关键词
+	Keywords JSONStringList `gorm:"column:keywords;type:json" json:"keywords,omitempty"`
+	// ProfessionImpacts 本文影响的职业与相关度
+	ProfessionImpacts JSONPathList `gorm:"column:profession_impacts;type:json" json:"profession_impacts,omitempty"`
+
 	// 采集状态
 	TranslationStatus  string `gorm:"column:translation_status;type:varchar(16);not null;default:''" json:"translation_status,omitempty"`
 	ContentFingerprint string `gorm:"column:content_fingerprint;type:char(64);index:idx_articles_fingerprint" json:"-"`
@@ -96,6 +106,18 @@ type Article struct {
 
 func (Article) TableName() string {
 	return "articles"
+}
+
+// ProfessionImpact 单个职业对本文的影响与相关度。
+//
+// 由合并链在同一次模型调用里输出，不需要为「文章 × 职业」另建匹配表。
+type ProfessionImpact struct {
+	// Profession 职业名（与 professions.name 对齐）
+	Profession string `json:"profession"`
+	// Relevance 相关度 0~1
+	Relevance float64 `json:"relevance"`
+	// Reason 模型给的理由（可空）
+	Reason string `json:"reason,omitempty"`
 }
 
 // ArticleStats 文章统计模型
