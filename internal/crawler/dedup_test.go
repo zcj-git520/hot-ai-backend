@@ -119,6 +119,13 @@ func TestProcessAndStoreArticleSkipsExisting(t *testing.T) {
 		WithArgs(url).
 		WillReturnRows(sqlmock.NewRows([]string{"count(*)"}).AddRow(1))
 
+	// 已入库 → 读它的译文状态
+	// （这一条原来没写预期，sqlmock 报"not expected"后被 articleTranslationStatus
+	//  吞掉，测试照样绿 —— 实际走的是"需要补译"分支，等于新路径完全没被测到）
+	mock.ExpectQuery(regexp.QuoteMeta("translation_status")).
+		WithArgs(url).
+		WillReturnRows(sqlmock.NewRows([]string{"translation_status"}).AddRow(TranslationStatusOK))
+
 	article := models.Article{
 		Title:       "科技领袖们坚信，黄仁勋的离职是一场针对他的阴谋",
 		Content:     "正文内容",
