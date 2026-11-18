@@ -545,6 +545,19 @@ func containsChinese(text string) bool {
 	return reCJK.MatchString(text)
 }
 
+// TranslationStatusOf 汇总译文状态（供 cmd/retranslate 等包外调用）。
+//
+// 包内的 translationStatus 是私有的，cmd/retranslate 是另一个包用不了；
+// 这里包一层导出函数，免得把状态判定逻辑复制一份到命令里。
+func TranslationStatusOf(titleOK, summaryOK, contentOK, contentChinese bool) string {
+	return translationStatus(titleOK, summaryOK, contentOK, contentChinese)
+}
+
+// ContainsChinese 判断文本是否含中文（供 cmd/retranslate 等包外调用）。
+func ContainsChinese(text string) bool {
+	return containsChinese(text)
+}
+
 // translationStatus 根据三段（标题/摘要/正文）的翻译结果和正文是否已是中文，
 // 汇总出一个译文状态。
 //

@@ -77,13 +77,28 @@ type AIEnrichEnvelope struct {
 	Data    *AIArticleResponse `json:"data"`
 }
 
+// defaultAITimeout AI 请求的默认超时。
+const defaultAITimeout = 120 * time.Second
+
 // NewAIClient 创建 AI 服务统一客户端
 func NewAIClient(baseURL string) *AIClient {
+	return NewAIClientWithTimeout(baseURL, defaultAITimeout)
+}
+
+// NewAIClientWithTimeout 创建带自定义超时的 AI 服务统一客户端。
+//
+// 用途：一次性补译长文（cmd/retranslate）。AI 模块对长文会切块翻译
+// （最多 31 块、块级并发 5），一次请求可能跑好几分钟，采集主链路的
+// 120 秒超时不够用。采集主链路继续用 NewAIClient，行为不变。
+//
+// 注意：请求实际还受 nginx 的 proxy_read_timeout 限制（/api/ai/ 是 180s），
+// 客户端超时再大也突破不了那一层。
+func NewAIClientWithTimeout(baseURL string, timeout time.Duration) *AIClient {
 	return &AIClient{
 		baseURL: baseURL,
 		model:   "glm",
 		client: &http.Client{
-			Timeout: 120 * time.Second,
+			Timeout: timeout,
 		},
 	}
 }
