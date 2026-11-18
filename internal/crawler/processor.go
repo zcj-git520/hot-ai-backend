@@ -26,11 +26,17 @@ func ProcessAndStoreArticle(ctx context.Context, article models.Article, db *gor
 		return nil
 	}
 
-	// 2. 幂等检查：同一原文链接已入库则直接跳过。
-	//    放在 AI 分析/翻译之前，既避免重复文章，也省掉一次昂贵的模型调用。
+	// 2. 幂等检查：同一原文链接已入库则——
+	//    译文完整（translation_status = ok）→ 直接跳过，省掉一次模型调用；
+	//    译文不完整（unknown/partial/failed）→ 转补译分支。
+	//    这一步在 AI 分析/翻译之前，所以译文欠账的文章以前永远补不上。
 	if exists, err := articleExistsByURL(db, article.OriginalURL); err != nil {
 		logx.Errorf("检查文章是否已存在失败: %v", err)
 	} else if exists {
+		if needsRetranslation(articleTranslationStatus(db, article.OriginalURL)) {
+			logx.Infof("文章已存在但译文不完整，转补译: %s", article.OriginalURL)
+			return retranslateArticle(ctx, article, db, aiClient)
+		}
 		logx.Infof("文章已存在，跳过入库: %s", article.OriginalURL)
 		return nil
 	}
@@ -182,6 +188,62 @@ func ProcessAndStoreArticle(ctx context.Context, article models.Article, db *gor
 	}
 
 	logx.Infof("文章存储成功: %s (ID: %d)", article.Title, article.ID)
+	return nil
+}
+
+// retranslateArticle 补译一篇文章。
+//
+// 场景：文章当初入库时正文翻译失败（限速 429 或超时），标题已译成中文、
+// 正文还是英文；之后每轮采集都被幂等检查挡住，永远补不上。
+// 这里把已入库的原文取出来重新翻译，只更新译文相关的字段。
+func retranslateArticle(ctx context.Context, article models.Article, db *gorm.DB, aiClient *AIClient) error {
+	if aiClient == nil || db == nil {
+		return nil
+	}
+
+	originalURL := strings.TrimSpace(article.OriginalURL)
+
+	var existing models.Article
+	if err := db.Where("original_url = ?", originalURL).First(&existing).Error; err != nil {
+		logx.Errorf("补译时读取原文失败: %v", err)
+		return err
+	}
+
+	// 已经是中文就不用再翻了
+	if containsChinese(existing.Content) {
+		return nil
+	}
+
+	titleOK, summaryOK, contentOK, err := aiClient.TranslateArticle(ctx, &existing)
+	if err != nil {
+		logx.Errorf("补译失败: %v", err)
+	}
+
+	existing.TranslationStatus = translationStatus(titleOK, summaryOK, contentOK, containsChinese(existing.Content))
+
+	// 只回写译文相关字段，且只写"确实译好了"的那几段 ——
+	// 没译成功的那段保持原文，不能被空值覆盖掉。
+	updates := map[string]interface{}{
+		"translation_status": existing.TranslationStatus,
+	}
+	if titleOK && existing.Title != "" {
+		updates["title"] = existing.Title
+	}
+	if summaryOK && existing.Summary != "" {
+		updates["summary"] = existing.Summary
+	}
+	if contentOK && existing.Content != "" {
+		updates["content"] = existing.Content
+	}
+
+	if err := db.Model(&models.Article{}).
+		Where("id = ?", existing.ID).
+		Updates(updates).Error; err != nil {
+		logx.Errorf("补译结果回写失败: %v", err)
+		return err
+	}
+
+	logx.Infof("补译完成 [%s]: %s", existing.TranslationStatus, originalURL)
 	return nil
 }
 

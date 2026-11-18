@@ -7,6 +7,7 @@ import (
 	"hot-ai-backend/internal/models"
 
 	"github.com/go-sql-driver/mysql"
+	"github.com/zeromicro/go-zero/core/logx"
 	"gorm.io/gorm"
 )
 
@@ -57,6 +58,45 @@ func articleExistsByFingerprint(db *gorm.DB, fingerprint string) (bool, error) {
 	}
 
 	return count > 0, nil
+}
+
+// needsRetranslation 判断已入库的文章是否需要补译。
+//
+// ok 说明译文完整，跳过即可（省掉一次昂贵的模型调用）。
+// unknown / partial / failed / 空 都说明译文没译好，需要补译 ——
+// 这些文章当初入库时正文翻译失败，被幂等检查挡住了，再也没机会补。
+func needsRetranslation(status string) bool {
+	switch status {
+	case TranslationStatusOK:
+		return false
+	default:
+		return true
+	}
+}
+
+// articleTranslationStatus 读已入库文章的译文状态。
+//
+// 查不到或查库出错都返回空串 —— 空串在 needsRetranslation 里判为"需要补译"，
+// 宁可多翻一次，也不要把欠账的译文永远漏掉。
+func articleTranslationStatus(db *gorm.DB, originalURL string) string {
+	if db == nil {
+		return ""
+	}
+
+	originalURL = strings.TrimSpace(originalURL)
+	if originalURL == "" {
+		return ""
+	}
+
+	var status string
+	err := db.Model(&models.Article{}).
+		Where("original_url = ?", originalURL).
+		Pluck("translation_status", &status).Error
+	if err != nil {
+		logx.Errorf("读取译文状态失败: %v", err)
+		return ""
+	}
+	return status
 }
 
 // isDuplicateEntryError 判断是否为 MySQL 唯一键冲突（错误码 1062）
