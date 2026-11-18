@@ -63,11 +63,13 @@ func articleExistsByFingerprint(db *gorm.DB, fingerprint string) (bool, error) {
 // needsRetranslation 判断已入库的文章是否需要补译。
 //
 // ok 说明译文完整，跳过即可（省掉一次昂贵的模型调用）。
+// blocked 说明供应商拒答（内容安全过滤），再译一次也是同样的结果 ——
+// 重试没用，只会白烧一次模型调用，也跳过。
 // unknown / partial / failed / 空 都说明译文没译好，需要补译 ——
 // 这些文章当初入库时正文翻译失败，被幂等检查挡住了，再也没机会补。
 func needsRetranslation(status string) bool {
 	switch status {
-	case TranslationStatusOK:
+	case TranslationStatusOK, TranslationStatusBlocked:
 		return false
 	default:
 		return true

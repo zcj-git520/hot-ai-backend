@@ -101,6 +101,37 @@ func TestLoadPendingArticlesFallback(t *testing.T) {
 	}
 }
 
+// TestLoadPendingArticlesSkipsBlocked 已被供应商拒答的文章不再捞出来重试。
+//
+// blocked = 供应商内容安全拒答，重译也是同样的结果，只会白烧模型调用。
+func TestLoadPendingArticlesSkipsBlocked(t *testing.T) {
+	db, mock := newMockDB(t)
+
+	// 探针：引擎认多字节字符类
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT '中文' REGEXP '[一-龥]'")).
+		WillReturnRows(sqlmock.NewRows([]string{"matched"}).AddRow(1))
+
+	// 主查询：SQL 里除了 NOT REGEXP 还要排除 blocked
+	mock.ExpectQuery("SELECT .* FROM .articles. WHERE .*NOT REGEXP.*blocked.*").
+		WillReturnRows(sqlmock.NewRows([]string{"id", "title", "summary", "content", "translation_status"}).
+			AddRow(1, "english title", "english summary", "english body", "blocked").
+			AddRow(2, "english title 2", "english summary 2", "english body 2", "unknown"))
+
+	articles, err := loadPendingArticles(db, 0)
+	if err != nil {
+		t.Fatalf("loadPendingArticles 失败: %v", err)
+	}
+	if len(articles) != 1 {
+		t.Fatalf("待补译文章数 = %d, 期望 1（blocked 的应被过滤掉）", len(articles))
+	}
+	if articles[0].ID != 2 {
+		t.Errorf("待补译文章 ID = %d, 期望 2", articles[0].ID)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Errorf("sqlmock 期望未满足: %v", err)
+	}
+}
+
 // TestBuildUpdates 只写确实译好了的字段，没译好的保持原文。
 func TestBuildUpdates(t *testing.T) {
 	a := models.Article{
@@ -167,6 +198,21 @@ func TestBuildUpdatesSkipsEmpty(t *testing.T) {
 	}
 	if _, ok := updates["content"]; ok {
 		t.Error("content 是空串，不该写进 updates")
+	}
+}
+
+// TestBuildUpdatesSkipsNonChineseContent 供应商原样回显英文时不能把回显内容写回正文。
+//
+// 调用成功 ≠ 译文可用：回显的英文不是译文，写回去等于用回显内容覆盖原文。
+func TestBuildUpdatesSkipsNonChineseContent(t *testing.T) {
+	a := models.Article{ID: 1, Summary: "english summary", Content: "english body"}
+	updates := buildUpdates(a, true, true, "blocked")
+
+	if _, ok := updates["content"]; ok {
+		t.Error("非中文的正文不该写进 updates（会把英文原文覆盖成回显内容）")
+	}
+	if got := updates["translation_status"]; got != "blocked" {
+		t.Errorf("translation_status = %v, 期望 blocked", got)
 	}
 }
 

@@ -90,13 +90,21 @@ func ProcessAndStoreArticle(ctx context.Context, article models.Article, db *gor
 
 	// 5. 仅对AI相关文章进行翻译
 	if aiClient != nil && aiResult != nil {
+		// 翻译前的正文：供应商拒答时会原样回显内容，那不是译文，
+		// 得还原成原文，只用 translation_status 标记"译文不可用"。
+		originalContent := article.Content
+
 		titleOK, summaryOK, contentOK, err := aiClient.TranslateArticle(ctx, &article)
 		if err != nil {
 			logx.Errorf("翻译文章失败: %v", err)
 		} else {
 			logx.Infof("文章翻译成功")
 		}
+		// contentChinese 在翻译之后求值 —— 判的是"译文是不是中文"
 		article.TranslationStatus = translationStatus(titleOK, summaryOK, contentOK, containsChinese(article.Content))
+		if article.TranslationStatus == TranslationStatusBlocked {
+			article.Content = originalContent
+		}
 	}
 
 	// 6. 提取标签（从 article.Tags 切片和AI分析结果）
@@ -209,8 +217,18 @@ func retranslateArticle(ctx context.Context, article models.Article, db *gorm.DB
 		return err
 	}
 
-	// 已经是中文就不用再翻了
+	// 已经是中文就不用再翻了 —— 但要把状态落成 ok，
+	// 否则中文源的文章（量子位、雷峰网等）永远停在迁移 024 回填的 unknown，
+	// 前台按状态显示「已译 / 未译」时会显示成"状态未知"。
+	// 落成 ok 之后幂等分支直接跳过，这篇文章以后不会再有写库开销。
 	if containsChinese(existing.Content) {
+		if err := db.Model(&models.Article{}).
+			Where("id = ?", existing.ID).
+			Update("translation_status", TranslationStatusOK).Error; err != nil {
+			logx.Errorf("更新译文状态失败: %v", err)
+			return err
+		}
+		logx.Infof("原文已是中文，状态落成 ok: %s", originalURL)
 		return nil
 	}
 
@@ -232,7 +250,9 @@ func retranslateArticle(ctx context.Context, article models.Article, db *gorm.DB
 	if summaryOK && existing.Summary != "" {
 		updates["summary"] = existing.Summary
 	}
-	if contentOK && existing.Content != "" {
+	// 正文只有"确实是中文"才写回：供应商拒答时会把内容原样回显，
+	// 写回去等于用回显内容覆盖原文（虽然多半一模一样，但没必要冒险）。
+	if translationUsable(contentOK, existing.Content) {
 		updates["content"] = existing.Content
 	}
 
@@ -506,14 +526,21 @@ func processArticleTags(db *gorm.DB, articleID uint, tags []string) {
 }
 
 // 译文状态
+//
+// 判定以"正文到底有没有译成中文"为准，不是"API 调用有没有成功"——
+// 供应商对安全漏洞类内容会原样回显英文，调用是成功的但正文根本没译；
+// 按调用成败算会把这种文章标成 ok，状态就成了假信息。
 const (
 	// TranslationStatusOK 正文已是可读的中文（原文即中文，或翻译成功）
 	TranslationStatusOK = "ok"
-	// TranslationStatusPartial 部分翻译成功（例如标题译好了、正文没译好）
+	// TranslationStatusPartial 标题/摘要译好了，正文没译成中文（多为限速或超时，可重试）
 	TranslationStatusPartial = "partial"
-	// TranslationStatusFailed 翻译失败
+	// TranslationStatusFailed 连标题都没译成中文
 	TranslationStatusFailed = "failed"
-	// TranslationStatusUnknown 存量数据，状态未知（迁移 024 打的标记）
+	// TranslationStatusBlocked 调用成功但结果仍是非中文
+	// （供应商内容安全拒答、或原样回显英文）—— 重试无用，不该反复重试
+	TranslationStatusBlocked = "blocked"
+	// TranslationStatusUnknown 存量数据，状态未知（迁移 024 回填的值）
 	TranslationStatusUnknown = "unknown"
 )
 
@@ -549,6 +576,8 @@ func containsChinese(text string) bool {
 //
 // 包内的 translationStatus 是私有的，cmd/retranslate 是另一个包用不了；
 // 这里包一层导出函数，免得把状态判定逻辑复制一份到命令里。
+//
+// contentChinese 必须由调用方在翻译**之后**求值（判的是译文是不是中文）。
 func TranslationStatusOf(titleOK, summaryOK, contentOK, contentChinese bool) string {
 	return translationStatus(titleOK, summaryOK, contentOK, contentChinese)
 }
@@ -558,23 +587,43 @@ func ContainsChinese(text string) bool {
 	return containsChinese(text)
 }
 
-// translationStatus 根据三段（标题/摘要/正文）的翻译结果和正文是否已是中文，
-// 汇总出一个译文状态。
+// translationStatus 汇总译文状态。
 //
-// 标题是文章的唯一标识，标题翻译失败等于整篇翻译失败（TranslateArticle 也会
-// 直接返回错误），所以标题失败一律记 failed；标题成功但摘要/正文有一段没译好，
-// 记 partial；三段都译好、或者原文本来就是中文，记 ok。
+// 判定以**正文是否已是中文**为准，而不是"API 调用是否成功"——
+// 供应商对安全类内容会原样回显英文，调用是成功的但正文根本没译；
+// 按调用成败算会把这种文章标成 ok，状态就成了假信息。
+//
+// 参数含义：
+//
+//	titleOK/summaryOK/contentOK —— 各段的翻译调用是否成功
+//	contentChinese —— 翻译后正文是否已是中文（调用方在翻译之后求值）
+//
+// summaryOK 不参与判定：状态只描述"正文能不能读"，摘要没译好不影响这一条。
+// 该参数保留是为了不动既有调用点（processor.go 的入库路径、cmd/retranslate）。
 func translationStatus(titleOK, summaryOK, contentOK, contentChinese bool) string {
 	if contentChinese {
-		// 原文就是中文，无需翻译
+		// 正文已是中文，内容可读
 		return TranslationStatusOK
 	}
 	if !titleOK {
-		// 标题没译好，这一篇的译文不可用
+		// 标题都没译好，整篇不可用
 		return TranslationStatusFailed
 	}
-	if titleOK && summaryOK && contentOK {
-		return TranslationStatusOK
+	if contentOK {
+		// 调用成功但正文仍是非中文 —— 供应商拒答或原样回显，重试无用
+		return TranslationStatusBlocked
 	}
+	// 正文翻译调用失败（限速/超时），下一轮还能重试
 	return TranslationStatusPartial
+}
+
+// translationUsable 判断一段"译文"能不能当作译文写回库。
+//
+// 调用成功 ≠ 译文可用：供应商对安全漏洞类内容会原样回显英文（或返回一句提示），
+// 调用是成功的，但结果根本不是译文。这种内容不能写回库 —— 写回去会把英文原文
+// 覆盖成供应商的回显，前台读到的正文就不是原文了。
+//
+// 译文得是中文才算可用（原文本来就是中文的情况，译文就是原文本身，也算数）。
+func translationUsable(ok bool, text string) bool {
+	return ok && strings.TrimSpace(text) != "" && containsChinese(text)
 }

@@ -21,7 +21,7 @@ ALTER TABLE `articles`
   ADD COLUMN IF NOT EXISTS `ai_confidence` FLOAT NOT NULL DEFAULT 0 COMMENT '分类置信度 0-1' AFTER `ai_relevance_score`,
   ADD COLUMN IF NOT EXISTS `depth_level` VARCHAR(16) NOT NULL DEFAULT '' COMMENT '内容深度: surface/technical/research' AFTER `ai_confidence`,
   ADD COLUMN IF NOT EXISTS `depth_score` FLOAT NOT NULL DEFAULT 0 COMMENT '深度评分 0-1' AFTER `depth_level`,
-  ADD COLUMN IF NOT EXISTS `translation_status` VARCHAR(16) NOT NULL DEFAULT '' COMMENT '译文状态: ok/partial/failed/unknown' AFTER `depth_score`,
+  ADD COLUMN IF NOT EXISTS `translation_status` VARCHAR(16) NOT NULL DEFAULT '' COMMENT '译文状态: ok/partial/failed/blocked/unknown' AFTER `depth_score`,
   ADD COLUMN IF NOT EXISTS `content_fingerprint` CHAR(64) DEFAULT NULL COMMENT '正文归一化 sha256，用于语义去重' AFTER `translation_status`;
 
 -- 语义去重：同一篇文章的不同 URL 会命中同一个指纹
