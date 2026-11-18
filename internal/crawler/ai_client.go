@@ -48,6 +48,8 @@ type AIArticleRequest struct {
 	Title   string `json:"title"`
 	Content string `json:"content"`
 	Model   string `json:"model,omitempty"`
+	// Professions 职业名清单（可选）—— 让模型顺带输出「本文影响哪些职业」
+	Professions []string `json:"professions,omitempty"`
 }
 
 // AIArticleResponse AI文章分析响应
@@ -65,6 +67,8 @@ type AIArticleResponse struct {
 	Summary          string   `json:"summary"`            // 文章摘要
 	Keywords         []string `json:"keywords"`           // 关键词列表
 	Model            string   `json:"model"`
+	// ProfessionImpacts 受影响的职业与相关度
+	ProfessionImpacts []models.ProfessionImpact `json:"profession_impacts"`
 }
 
 // AIEnrichEnvelope /api/enrich 的统一契约信封 {code, message, data}
@@ -218,7 +222,10 @@ func (c *AIClient) TranslateArticle(ctx context.Context, article *models.Article
 // 响应是信封 {code, message, data}。
 // ⚠ 业务错误时 HTTP 状态码仍是 200，错误码在信封的 code 字段里，
 // 所以必须先判 code 再取 data，否则会把 data: null 当成正常结果。
-func (c *AIClient) AnalyzeArticle(ctx context.Context, title, content string) (*AIArticleResponse, error) {
+//
+// professions 是可选的职业清单（从 professions 表查的），传进去之后模型会
+// 顺带输出「本文影响哪些职业、各自相关度」—— 「与你岗位相关度」的数据基础。
+func (c *AIClient) AnalyzeArticle(ctx context.Context, title, content string, professions []string) (*AIArticleResponse, error) {
 	if title == "" && content == "" {
 		return nil, fmt.Errorf("标题和内容不能同时为空")
 	}
@@ -230,10 +237,11 @@ func (c *AIClient) AnalyzeArticle(ctx context.Context, title, content string) (*
 		analyzeContent = string(runes[:2000])
 	}
 
-	// /api/enrich 只认 title 与 content，不传 model
+	// /api/enrich 认 title、content 与可选的 professions，不传 model
 	req := AIArticleRequest{
-		Title:   title,
-		Content: analyzeContent,
+		Title:       title,
+		Content:     analyzeContent,
+		Professions: professions,
 	}
 
 	var envelope AIEnrichEnvelope
@@ -255,8 +263,8 @@ func (c *AIClient) AnalyzeArticle(ctx context.Context, title, content string) (*
 }
 
 // AnalyzeArticleAndSkip 如果文章非AI相关则返回true（应跳过）
-func (c *AIClient) AnalyzeArticleAndSkip(ctx context.Context, title, content string) (*AIArticleResponse, bool, error) {
-	result, err := c.AnalyzeArticle(ctx, title, content)
+func (c *AIClient) AnalyzeArticleAndSkip(ctx context.Context, title, content string, professions []string) (*AIArticleResponse, bool, error) {
+	result, err := c.AnalyzeArticle(ctx, title, content, professions)
 	if err != nil {
 		logx.Errorf("AI文章分析失败: %v", err)
 		return nil, false, err // 分析失败时不跳过

@@ -70,7 +70,14 @@ func ProcessAndStoreArticle(ctx context.Context, article models.Article, db *gor
 	// 4. AI文章分析（优先进行，判断是否AI相关）
 	var aiResult *AIArticleResponse
 	if aiClient != nil {
-		result, _, _ := aiClient.AnalyzeArticleAndSkip(ctx, article.Title, article.Content)
+		// 把职业清单一起传给模型，模型才知道有哪些职业可选，
+		// 也才可能输出「本文影响哪些职业、各自相关度」。
+		professions, err := professionNamesForEnrich(db)
+		if err != nil {
+			// 查不到职业清单不该中断采集 —— 只是少一段职业影响而已。
+			logx.Errorf("查职业清单失败: %v", err)
+		}
+		result, _, _ := aiClient.AnalyzeArticleAndSkip(ctx, article.Title, article.Content, professions)
 		aiResult = result
 
 		// 使用AI分析结果补充文章信息
@@ -85,6 +92,8 @@ func ProcessAndStoreArticle(ctx context.Context, article models.Article, db *gor
 			article.AIConfidence = aiResult.Confidence
 			article.DepthLevel = aiResult.DepthLevel
 			article.DepthScore = aiResult.DepthScore
+			// 编辑按语与职业影响
+			applyAIEditorialFields(&article, aiResult)
 		}
 	}
 
@@ -265,6 +274,48 @@ func retranslateArticle(ctx context.Context, article models.Article, db *gorm.DB
 
 	logx.Infof("补译完成 [%s]: %s", existing.TranslationStatus, originalURL)
 	return nil
+}
+
+// applyAIEditorialFields 把 AI 的编辑产出落到文章上。
+//
+// 编辑按语（key_points / ai_reason / keywords）与职业影响（profession_impacts）
+// 是前台「编辑按语」和「与你岗位相关度」的数据来源 —— enrich 早就返回了这些字段，
+// 但之前没落库，前台拿不到。
+func applyAIEditorialFields(article *models.Article, aiResult *AIArticleResponse) {
+	if article == nil || aiResult == nil {
+		return
+	}
+	article.KeyPoints = models.JSONStringList(aiResult.KeyPoints)
+	article.AIReason = aiResult.Reason
+	article.Keywords = models.JSONStringList(aiResult.Keywords)
+	if len(aiResult.ProfessionImpacts) > 0 {
+		impacts := make(models.JSONPathList, 0, len(aiResult.ProfessionImpacts))
+		for _, imp := range aiResult.ProfessionImpacts {
+			impacts = append(impacts, map[string]interface{}{
+				"profession": imp.Profession,
+				"relevance":  imp.Relevance,
+				"reason":     imp.Reason,
+			})
+		}
+		article.ProfessionImpacts = impacts
+	}
+}
+
+// professionNamesForEnrich 取职业名清单，交给 enrich 让模型顺带输出职业影响。
+//
+// 只取 name —— 模型只需要知道有哪些职业可选，不需要 id。
+func professionNamesForEnrich(db *gorm.DB) ([]string, error) {
+	if db == nil {
+		return nil, nil
+	}
+	var names []string
+	if err := db.Model(&models.Profession{}).
+		Where("status = ?", 1).
+		Order("sort_order ASC").
+		Pluck("name", &names).Error; err != nil {
+		return nil, err
+	}
+	return names, nil
 }
 
 // getCategoryIDByName 根据分类名称获取分类ID

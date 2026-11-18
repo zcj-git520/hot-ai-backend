@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -384,5 +385,117 @@ func TestProcessAndStoreArticleSkipsBlockedTranslation(t *testing.T) {
 
 	if got := ai.calls.Load(); got != 0 {
 		t.Errorf("blocked 的文章不该再调模型，实际调了 %d 次", got)
+	}
+}
+
+// 职业清单要从 professions 表查出来传给 enrich —— 「与你岗位相关度」的数据基础。
+func TestProfessionNamesForEnrich(t *testing.T) {
+	db, mock := newMockDB(t)
+	// GORM 生成的 SQL 是 `SELECT `name` FROM `professions` ...`，
+	// 标识符带反引号 —— 期望串必须跟着带，否则永远匹配不上。
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT `name` FROM `professions`")).
+		WillReturnRows(sqlmock.NewRows([]string{"name"}).
+			AddRow("交互设计师").
+			AddRow("UI设计师"))
+
+	names, err := professionNamesForEnrich(db)
+	if err != nil {
+		t.Fatalf("查职业名失败: %v", err)
+	}
+	if len(names) != 2 || names[0] != "交互设计师" {
+		t.Fatalf("职业名不对: %#v", names)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Errorf("未满足的 SQL 期望: %v", err)
+	}
+}
+
+// enrich 要带上职业清单。
+func TestAnalyzeArticlePassesProfessions(t *testing.T) {
+	var gotProfessions []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]interface{}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if p, ok := body["professions"].([]interface{}); ok {
+			for _, v := range p {
+				gotProfessions = append(gotProfessions, v.(string))
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"code":200,"message":"success","data":{
+			"ai_directness":"direct","ai_relevance_score":0.9,"confidence":0.95,
+			"depth_level":"technical","depth_score":0.7,
+			"key_points":["要点一","要点二"],"summary":"摘要","keywords":["甲"],
+			"reason":"理由","category":"动态","is_ai_related":true,
+			"profession_impacts":[{"profession":"交互设计师","relevance":0.92}]
+		}}`))
+	}))
+	defer srv.Close()
+
+	client := NewAIClient(srv.URL)
+	resp, err := client.AnalyzeArticle(context.Background(), "标题", "正文内容足够长", []string{"交互设计师"})
+	if err != nil {
+		t.Fatalf("分析失败: %v", err)
+	}
+	if len(gotProfessions) != 1 || gotProfessions[0] != "交互设计师" {
+		t.Errorf("职业清单没传过去: %#v", gotProfessions)
+	}
+	if len(resp.ProfessionImpacts) != 1 {
+		t.Fatalf("职业影响没解析: %#v", resp.ProfessionImpacts)
+	}
+	if resp.ProfessionImpacts[0].Profession != "交互设计师" {
+		t.Errorf("职业名不对: %#v", resp.ProfessionImpacts[0])
+	}
+}
+
+// enrich 的编辑产出必须落库 —— 前台「编辑按语」和「与你岗位相关度」全靠这几列。
+// 之前 enrich 明明返回了 key_points / reason / keywords / profession_impacts，
+// 采集器却没往 articles 表写，前台拿到的永远是空的。
+func TestApplyAIEditorialFields(t *testing.T) {
+	article := &models.Article{}
+	applyAIEditorialFields(article, &AIArticleResponse{
+		KeyPoints: []string{"要点一", "要点二"},
+		Reason:    "理由",
+		Keywords:  []string{"甲", "乙"},
+		ProfessionImpacts: []models.ProfessionImpact{
+			{Profession: "交互设计师", Relevance: 0.92, Reason: "设计工作被影响"},
+		},
+	})
+
+	if len(article.KeyPoints) != 2 || article.KeyPoints[0] != "要点一" {
+		t.Errorf("key_points 没落库: %#v", article.KeyPoints)
+	}
+	if article.AIReason != "理由" {
+		t.Errorf("ai_reason 没落库: %q", article.AIReason)
+	}
+	if len(article.Keywords) != 2 || article.Keywords[1] != "乙" {
+		t.Errorf("keywords 没落库: %#v", article.Keywords)
+	}
+	if len(article.ProfessionImpacts) != 1 {
+		t.Fatalf("profession_impacts 没落库: %#v", article.ProfessionImpacts)
+	}
+	imp := article.ProfessionImpacts[0]
+	if imp["profession"] != "交互设计师" {
+		t.Errorf("职业名不对: %#v", imp)
+	}
+	if imp["relevance"] != 0.92 {
+		t.Errorf("相关度不对: %#v", imp)
+	}
+	if imp["reason"] != "设计工作被影响" {
+		t.Errorf("理由不对: %#v", imp)
+	}
+
+	// 这几列是 JSON 列，写库前会被序列化成 JSON —— 必须是合法 JSON，
+	// 否则整篇文章入库就炸了。
+	raw, err := article.ProfessionImpacts.Value()
+	if err != nil {
+		t.Fatalf("职业影响序列化失败: %v", err)
+	}
+	buf, ok := raw.([]byte)
+	if !ok {
+		t.Fatalf("职业影响没有序列化成 JSON 字节: %#v", raw)
+	}
+	if !strings.Contains(string(buf), `"profession":"交互设计师"`) {
+		t.Errorf("职业影响的 JSON 不对: %s", string(buf))
 	}
 }
