@@ -39,6 +39,32 @@ func (r *ArticleRepository) GetList(page, pageSize int, categoryCode string, key
 
 	// 分页查询
 	offset := (page - 1) * pageSize
+	// 列表页只要徽章与职业影响，不要编辑按语正文与正文全文 ——
+	// 一页 20 条就是 20 份要点 + 20 篇正文，响应体白白变大。
+	//
+	// ⚠ Select 必须加在 Count 之后：GORM 的 Count 会读 statement 的 Selects，
+	//   若提前加且 Select 只剩一列，count 会变成 COUNT(那一列) 而非 count(*)
+	//   （对可空列会少数）。先 Count 再 Select，count 永远是 count(*)。
+	//   列表可能带 JOIN categories，所以列名要带 articles. 前缀避免歧义。
+	query = query.Select(
+		"articles.id",
+		"articles.title",
+		"articles.summary",
+		"articles.original_url",
+		"articles.source_id",
+		"articles.category_id",
+		"articles.author",
+		"articles.published_at",
+		"articles.created_at",
+		"articles.access_level",
+		"articles.translation_status",
+		"articles.ai_directness",
+		"articles.ai_relevance_score",
+		"articles.ai_confidence",
+		"articles.depth_level",
+		"articles.depth_score",
+		"articles.profession_impacts",
+	)
 	if err := query.Order("articles.published_at DESC").Offset(offset).Limit(pageSize).Find(&articles).Error; err != nil {
 		return nil, 0, err
 	}
