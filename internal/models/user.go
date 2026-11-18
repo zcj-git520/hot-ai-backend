@@ -40,6 +40,10 @@ type UserPreferences struct {
 	// 内容偏好
 	InterestedCategories []string `json:"interested_categories,omitempty"`
 	FollowedProfessions  []string `json:"followed_professions,omitempty"`
+	// PrimaryProfession 主职业（单选）—— 相关度以此为准
+	PrimaryProfession string `json:"primary_profession,omitempty"`
+	// SkillKeywords 技能关键词 —— 供助手与差距分析用
+	SkillKeywords []string `json:"skill_keywords,omitempty"`
 
 	// 通知设置
 	EmailNotifications EmailNotificationSettings `json:"email_notifications"`

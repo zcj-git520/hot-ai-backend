@@ -38,6 +38,10 @@ type UserProfileRequest struct {
 type UserPreferencesRequest struct {
 	InterestedCategories []string                      `json:"interested_categories,omitempty"`
 	FollowedProfessions  []string                      `json:"followed_professions,omitempty"`
+	// PrimaryProfession 主职业（单选）
+	PrimaryProfession string `json:"primary_profession,omitempty"`
+	// SkillKeywords 技能关键词
+	SkillKeywords []string `json:"skill_keywords,omitempty"`
 	EmailNotifications   *models.EmailNotificationSettings `json:"email_notifications,omitempty"`
 	Theme                string                        `json:"theme,omitempty"`
 	Language             string                        `json:"language,omitempty"`
@@ -127,6 +131,12 @@ func (s *UserService) UpdateUserPreferences(ctx context.Context, userID string, 
 	}
 	if req.FollowedProfessions != nil {
 		user.Preferences.FollowedProfessions = req.FollowedProfessions
+	}
+	if req.PrimaryProfession != "" {
+		user.Preferences.PrimaryProfession = req.PrimaryProfession
+	}
+	if req.SkillKeywords != nil {
+		user.Preferences.SkillKeywords = req.SkillKeywords
 	}
 	if req.EmailNotifications != nil {
 		user.Preferences.EmailNotifications = *req.EmailNotifications
