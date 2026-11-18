@@ -92,11 +92,9 @@ func (h *AdminArticleReviewHandler) GetPendingArticles(w http.ResponseWriter, r 
 func (h *AdminArticleReviewHandler) GetArticleDetailForReview(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
-	idStr := r.URL.Query().Get("id")
-	if idStr == "" {
-		// 尝试从路径获取
-		idStr = r.PathValue("id")
-	}
+	// go-zero 不填 r.PathValue（路径参数在 pathvar.Vars(ctx) 里），
+	// 用同包的 getPathValue —— 它取不到时会从 URL path 解析
+	idStr := getPathValue(r, "id")
 
 	if idStr == "" {
 		httpx.ErrorCtx(ctx, w, fmt.Errorf("缺少文章ID"))
