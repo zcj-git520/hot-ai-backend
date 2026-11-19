@@ -39,37 +39,44 @@ type UserPreferences struct {
 }
 
 // EmailNotificationSettings 邮件通知设置
+// 只加 optional、不加 omitempty：optional 对 encoding/json 是惰性的
+// （json 包只认 omitempty/string），所以响应序列化行为完全不变；
+// 但对 go-zero 的 core/mapping 是必须的 —— 嵌套结构缺字段同样会报 "is not set"。
 type EmailNotificationSettings struct {
 	// 系统更新通知
-	SystemUpdate bool `json:"system_update"`
+	SystemUpdate bool `json:"system_update,optional"`
 	// 新内容推送
-	NewContent bool `json:"new_content"`
+	NewContent bool `json:"new_content,optional"`
 	// 周报
-	WeeklyDigest bool `json:"weekly_digest"`
+	WeeklyDigest bool `json:"weekly_digest,optional"`
 }
 
 // UpdateUserProfileRequest 更新用户资料请求
+// 注意：go-zero 的 httpx.Parse 走 core/mapping，请求体里缺任何没有 optional
+// 标记的字段都会报错（omitempty 不算）。这是「部分更新」语义的请求体，
+// 所以每个字段都必须显式标 optional。
 type UpdateUserProfileRequest struct {
 	// 昵称
-	Nickname string `json:"nickname,omitempty"`
+	Nickname string `json:"nickname,omitempty,optional"`
 	// 头像 URL
-	Avatar string `json:"avatar,omitempty"`
+	Avatar string `json:"avatar,omitempty,optional"`
 	// 个人简介
-	Bio string `json:"bio,omitempty"`
+	Bio string `json:"bio,omitempty,optional"`
 }
 
 // UpdateUserPreferencesRequest 更新用户偏好请求
+// 同上：部分更新语义，所有字段都要标 optional。
 type UpdateUserPreferencesRequest struct {
 	// 感兴趣的分类
-	InterestedCategories []string `json:"interested_categories,omitempty"`
+	InterestedCategories []string `json:"interested_categories,omitempty,optional"`
 	// 关注的职业
-	FollowedProfessions []string `json:"followed_professions,omitempty"`
+	FollowedProfessions []string `json:"followed_professions,omitempty,optional"`
 	// 邮件通知设置
-	EmailNotifications *EmailNotificationSettings `json:"email_notifications,omitempty"`
+	EmailNotifications *EmailNotificationSettings `json:"email_notifications,omitempty,optional"`
 	// 主题
-	Theme string `json:"theme,omitempty"`
+	Theme string `json:"theme,omitempty,optional"`
 	// 语言
-	Language string `json:"language,omitempty"`
+	Language string `json:"language,omitempty,optional"`
 }
 
 // ChangePasswordRequest 修改密码请求

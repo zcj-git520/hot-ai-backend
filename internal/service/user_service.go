@@ -28,23 +28,27 @@ func NewUserService(userRepo repository.UserRepository, favoriteRepo repository.
 }
 
 // UserProfileRequest 用户资料请求
+// optional 标记是必须的：go-zero 的 httpx.Parse 走 core/mapping，
+// 请求体里缺任何没有 optional 标记的字段都会报错（omitempty 不算）。
+// 本接口是「部分更新」语义，前端只发改的字段，所以全部字段都要 optional。
 type UserProfileRequest struct {
-	Nickname string `json:"nickname,omitempty"`
-	Avatar   string `json:"avatar,omitempty"`
-	Bio      string `json:"bio,omitempty"`
+	Nickname string `json:"nickname,omitempty,optional"`
+	Avatar   string `json:"avatar,omitempty,optional"`
+	Bio      string `json:"bio,omitempty,optional"`
 }
 
 // UserPreferencesRequest 偏好设置请求
+// 同样是「部分更新」语义，所有字段都必须标 optional，否则前端只发改的字段会被拒。
 type UserPreferencesRequest struct {
-	InterestedCategories []string                      `json:"interested_categories,omitempty"`
-	FollowedProfessions  []string                      `json:"followed_professions,omitempty"`
+	InterestedCategories []string                      `json:"interested_categories,omitempty,optional"`
+	FollowedProfessions  []string                      `json:"followed_professions,omitempty,optional"`
 	// PrimaryProfession 主职业（单选）
-	PrimaryProfession string `json:"primary_profession,omitempty"`
+	PrimaryProfession string `json:"primary_profession,omitempty,optional"`
 	// SkillKeywords 技能关键词
-	SkillKeywords []string `json:"skill_keywords,omitempty"`
-	EmailNotifications   *models.EmailNotificationSettings `json:"email_notifications,omitempty"`
-	Theme                string                        `json:"theme,omitempty"`
-	Language             string                        `json:"language,omitempty"`
+	SkillKeywords []string `json:"skill_keywords,omitempty,optional"`
+	EmailNotifications   *models.EmailNotificationSettings `json:"email_notifications,omitempty,optional"`
+	Theme                string                        `json:"theme,omitempty,optional"`
+	Language             string                        `json:"language,omitempty,optional"`
 }
 
 // UserDetailResponse 用户详情响应
@@ -194,13 +198,16 @@ func NewFavoriteService(favoriteRepo repository.FavoriteRepository) *FavoriteSer
 }
 
 // CreateFavoriteRequest 创建收藏请求
+// type / target_id / target_title 是必填的（openapi.yaml 的 required 列表）；
+// 其余三个字段按接口契约是可选的，但 go-zero 的 httpx.Parse 只认 optional 标记，
+// omitempty 不算数 —— 所以这里必须显式写 optional，否则只发必填字段的请求会被拒。
 type CreateFavoriteRequest struct {
 	Type          string `json:"type"`
 	TargetID      string `json:"target_id"`
 	TargetTitle   string `json:"target_title"`
-	TargetSummary string `json:"target_summary,omitempty"`
-	Tags          []string `json:"tags,omitempty"`
-	Note          string `json:"note,omitempty"`
+	TargetSummary string `json:"target_summary,omitempty,optional"`
+	Tags          []string `json:"tags,omitempty,optional"`
+	Note          string `json:"note,omitempty,optional"`
 }
 
 // FavoriteItemResponse 收藏项响应
