@@ -2,11 +2,11 @@ package middleware
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"strings"
 	"time"
 
+	"hot-ai-backend/internal/types"
 	"hot-ai-backend/internal/utils/jwtutil"
 
 	"github.com/zeromicro/go-zero/rest/httpx"
@@ -34,14 +34,14 @@ func (m *AuthMiddleware) Handle(next http.HandlerFunc) http.HandlerFunc {
 		// 从 Authorization header 获取 Token
 		authHeader := r.Header.Get("Authorization")
 		if authHeader == "" {
-			httpx.ErrorCtx(r.Context(), w, errors.New("missing authorization header"))
+			httpx.ErrorCtx(r.Context(), w, types.NewUnauthorizedError("missing authorization header"))
 			return
 		}
 
 		// 解析 Bearer Token
 		parts := strings.SplitN(authHeader, " ", 2)
 		if len(parts) != 2 || parts[0] != "Bearer" {
-			httpx.ErrorCtx(r.Context(), w, errors.New("invalid authorization format"))
+			httpx.ErrorCtx(r.Context(), w, types.NewUnauthorizedError("invalid authorization format"))
 			return
 		}
 
@@ -50,7 +50,7 @@ func (m *AuthMiddleware) Handle(next http.HandlerFunc) http.HandlerFunc {
 		// 验证 Token
 		claims, err := jwtutil.ParseAccessToken(m.jwtConfig, tokenString)
 		if err != nil {
-			httpx.ErrorCtx(r.Context(), w, errors.New("invalid or expired token"))
+			httpx.ErrorCtx(r.Context(), w, types.NewUnauthorizedError("invalid or expired token"))
 			return
 		}
 

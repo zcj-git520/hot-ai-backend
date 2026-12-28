@@ -51,6 +51,10 @@ func main() {
 		os.Exit(1)
 	}
 
+	// 统一 JSON 错误响应：*types.APIError 按 Code 返回（401/403/404/…），
+	// 其余普通错误保持 400 + 原 message（仅响应体由纯文本改为 JSON）
+	handler.SetupErrorHandler()
+
 	// 初始化数据库
 	if c.DataSource.MySQL.DSN != "" {
 		// 从 DSN 字符串解析数据库配置
@@ -232,7 +236,7 @@ func registerRoutes(server *rest.Server, authMiddleware *middleware.AuthMiddlewa
 
 	server.AddRoute(rest.Route{
 		Method:  http.MethodDelete,
-		Path:    "/api/user/favorites/{id}",
+		Path:    "/api/user/favorites/:id",
 		Handler: authMiddleware.Handle(userHandler.DeleteFavorite),
 	})
 

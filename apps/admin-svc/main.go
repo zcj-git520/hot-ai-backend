@@ -10,6 +10,7 @@ import (
 	"hot-ai-backend/internal/database"
 	"hot-ai-backend/internal/repository"
 	"hot-ai-backend/internal/service"
+	"hot-ai-backend/internal/types"
 
 	"github.com/zeromicro/go-zero/core/conf"
 	"github.com/zeromicro/go-zero/rest"
@@ -35,6 +36,10 @@ func main() {
 		fmt.Fprintf(os.Stderr, "load config error: %v\n", err)
 		os.Exit(1)
 	}
+
+	// 统一 JSON 错误响应：*types.APIError 按 Code 返回（400/404/409/…），
+	// 其余未分类错误统一 500 + "internal server error"（不泄露 SQL / 内部错误文本）
+	types.SetupErrorHandler("admin-svc")
 
 	// 初始化数据库
 	if c.DataSource.MySQL.DSN != "" {
@@ -79,6 +84,7 @@ func registerRoutes(server *rest.Server, adminService *service.AdminService, pro
 	professionHandler := handler.NewProfessionHandler(professionService)
 	chapterHandler := handler.NewAdminChapterHandler(adminService)
 	toolReviewHandler := handler.NewAdminToolReviewHandler()
+	toolAdminHandler := handler.NewAdminToolHandler()
 	articleReviewHandler := handler.NewAdminArticleReviewHandler()
 	userHandler := handler.NewUserHandler(userService)
 	accessLevelHandler := handler.NewAdminAccessLevelHandler()
@@ -182,19 +188,63 @@ func registerRoutes(server *rest.Server, adminService *service.AdminService, pro
 		Handler: chapterHandler.DeleteChapter,
 	})
 
-	// ===== 工具审核 =====
+	// ===== 工具管理（T14：CRUD + 关联编辑 + AI 关联确认；见 contract-answers-frontend.md 附录 B）=====
+	server.AddRoute(rest.Route{
+		Method:  http.MethodGet,
+		Path:    "/api/admin/tools",
+		Handler: toolAdminHandler.ListTools,
+	})
+
+	server.AddRoute(rest.Route{
+		Method:  http.MethodPost,
+		Path:    "/api/admin/tools",
+		Handler: toolAdminHandler.CreateTool,
+	})
+
+	// 兼容别名：旧前端调用 /api/admin/tools/pending，走同一列表 handler
 	server.AddRoute(rest.Route{
 		Method:  http.MethodGet,
 		Path:    "/api/admin/tools/pending",
-		Handler: toolReviewHandler.GetPendingTools,
+		Handler: toolAdminHandler.ListTools,
 	})
 
 	server.AddRoute(rest.Route{
 		Method:  http.MethodGet,
 		Path:    "/api/admin/tools/:id",
-		Handler: toolReviewHandler.GetToolDetailForReview,
+		Handler: toolAdminHandler.GetTool,
 	})
 
+	server.AddRoute(rest.Route{
+		Method:  http.MethodPut,
+		Path:    "/api/admin/tools/:id",
+		Handler: toolAdminHandler.UpdateTool,
+	})
+
+	server.AddRoute(rest.Route{
+		Method:  http.MethodDelete,
+		Path:    "/api/admin/tools/:id",
+		Handler: toolAdminHandler.DeleteTool,
+	})
+
+	server.AddRoute(rest.Route{
+		Method:  http.MethodGet,
+		Path:    "/api/admin/tools/:id/relations",
+		Handler: toolAdminHandler.GetToolRelations,
+	})
+
+	server.AddRoute(rest.Route{
+		Method:  http.MethodPut,
+		Path:    "/api/admin/tools/:id/relations",
+		Handler: toolAdminHandler.UpdateToolRelations,
+	})
+
+	server.AddRoute(rest.Route{
+		Method:  http.MethodPost,
+		Path:    "/api/admin/tools/:id/articles/:article_id/confirm",
+		Handler: toolAdminHandler.ConfirmArticleRelation,
+	})
+
+	// ===== 工具审核（approve/reject/request-revision 走事务；online/offline 保持）=====
 	server.AddRoute(rest.Route{
 		Method:  http.MethodPost,
 		Path:    "/api/admin/tools/:id/approve",

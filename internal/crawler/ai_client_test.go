@@ -28,7 +28,8 @@ const enrichSuccessBody = `{
     "summary": "这是一篇摘要",
     "keywords": ["大模型", "推理"],
     "reason": "文章讨论 AI 工具",
-    "model": "glm-4"
+    "model": "glm-4",
+    "related_tool_slugs": ["chatgpt", "claude"]
   }
 }`
 
@@ -102,6 +103,12 @@ func (f *fakeAIEnrich) snapshot() (calls int, path, title, content string, bodyK
 	return f.calls, f.path, f.title, f.content, append([]string(nil), f.bodyKeys...)
 }
 
+func (f *fakeAIEnrich) lastRawBody() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.rawBody
+}
+
 // assertFloat 浮点比较，容忍 JSON 解析带来的微小误差
 func assertFloat(t *testing.T, name string, got, want float64) {
 	t.Helper()
@@ -123,7 +130,7 @@ func TestAnalyzeArticle(t *testing.T) {
 		f := newFakeAIEnrich(t)
 		client := NewAIClient(f.server.URL)
 
-		got, err := client.AnalyzeArticle(ctx, "某标题", "某正文内容", nil)
+		got, err := client.AnalyzeArticle(ctx, "某标题", "某正文内容", nil, nil)
 		if err != nil {
 			t.Fatalf("AnalyzeArticle 返回错误: %v", err)
 		}
@@ -164,9 +171,13 @@ func TestAnalyzeArticle(t *testing.T) {
 			t.Errorf("DepthLevel = %q, 期望 %q", got.DepthLevel, "technical")
 		}
 		assertFloat(t, "DepthScore", got.DepthScore, 0.78)
+		// T10：related_tool_slugs
+		if len(got.RelatedToolSlugs) != 2 || got.RelatedToolSlugs[0] != "chatgpt" || got.RelatedToolSlugs[1] != "claude" {
+			t.Errorf("RelatedToolSlugs = %v, 期望 [chatgpt claude]", got.RelatedToolSlugs)
+		}
 
 		// 请求侧：打的是新接口，且请求体是 {title, content}
-		// （professions 是可选字段，这里没传职业清单，故不应出现在请求体里）
+		// （professions / tools 是可选字段，这里都没传，故不应出现在请求体里）
 		calls, path, title, content, bodyKeys := f.snapshot()
 		if calls != 1 {
 			t.Errorf("/api/ai/enrich 调用次数 = %d, 期望 1", calls)
@@ -184,9 +195,53 @@ func TestAnalyzeArticle(t *testing.T) {
 			t.Errorf("请求 content = %q, 期望 %q", content, "某正文内容")
 		}
 		for _, key := range bodyKeys {
-			if key != "title" && key != "content" && key != "professions" {
-				t.Errorf("请求体含多余字段 %q, /api/ai/enrich 只接受 title、content 与可选的 professions", key)
+			if key != "title" && key != "content" && key != "professions" && key != "tools" {
+				t.Errorf("请求体含多余字段 %q, /api/ai/enrich 只接受 title、content 与可选的 professions / tools", key)
 			}
+		}
+	})
+
+	t.Run("传 tools 时候选清单进请求体，响应缺 related_tool_slugs 时为空", func(t *testing.T) {
+		f := newFakeAIEnrich(t)
+		// 模拟旧版/缺字段响应：没有 related_tool_slugs，其它字段照常
+		f.body = `{"code":200,"message":"success","data":{
+			"is_ai_related":true,"ai_directness":"direct","ai_relevance_score":0.8,
+			"depth_level":"surface","depth_score":0.4,"category":"动态","confidence":0.8,
+			"key_points":[],"summary":"摘要","keywords":[],"reason":"理由"
+		}}`
+
+		client := NewAIClient(f.server.URL)
+		tools := []AIToolRef{
+			{Slug: "chatgpt", Name: "ChatGPT", Aliases: []string{"GPT", "OpenAI"}},
+			{Slug: "claude", Name: "Claude"},
+		}
+		got, err := client.AnalyzeArticle(ctx, "某标题", "某正文内容", nil, tools)
+		if err != nil {
+			t.Fatalf("AnalyzeArticle 返回错误: %v", err)
+		}
+		if len(got.RelatedToolSlugs) != 0 {
+			t.Errorf("缺 related_tool_slugs 时应为空, 实际 %v", got.RelatedToolSlugs)
+		}
+
+		// 请求体里 tools 要与 agent 入参对齐：slug / name / aliases（空 aliases 省略）
+		var raw struct {
+			Tools []map[string]interface{} `json:"tools"`
+		}
+		if err := json.Unmarshal([]byte(f.lastRawBody()), &raw); err != nil {
+			t.Fatalf("解析请求体失败: %v", err)
+		}
+		if len(raw.Tools) != 2 {
+			t.Fatalf("请求体 tools 应有 2 项, 实际 %d: %s", len(raw.Tools), f.lastRawBody())
+		}
+		if raw.Tools[0]["slug"] != "chatgpt" || raw.Tools[0]["name"] != "ChatGPT" {
+			t.Errorf("tools[0] 不对: %#v", raw.Tools[0])
+		}
+		if _, hasAliases := raw.Tools[1]["aliases"]; hasAliases {
+			t.Errorf("空 aliases 应省略: %#v", raw.Tools[1])
+		}
+		aliases, _ := raw.Tools[0]["aliases"].([]interface{})
+		if len(aliases) != 2 || aliases[0] != "GPT" || aliases[1] != "OpenAI" {
+			t.Errorf("tools[0].aliases 不对: %#v", raw.Tools[0]["aliases"])
 		}
 	})
 
@@ -196,7 +251,7 @@ func TestAnalyzeArticle(t *testing.T) {
 		f.body = `{"code":400,"message":"content 不能为空","data":null}`
 
 		client := NewAIClient(f.server.URL)
-		got, err := client.AnalyzeArticle(ctx, "某标题", "某正文内容", nil)
+		got, err := client.AnalyzeArticle(ctx, "某标题", "某正文内容", nil, nil)
 		if err == nil {
 			t.Fatalf("AnalyzeArticle 应返回错误, 实际得到结果 %+v", got)
 		}
@@ -220,7 +275,7 @@ func TestAnalyzeArticle(t *testing.T) {
 		f.body = `{"detail":"internal server error"}`
 
 		client := NewAIClient(f.server.URL)
-		got, err := client.AnalyzeArticle(ctx, "某标题", "某正文内容", nil)
+		got, err := client.AnalyzeArticle(ctx, "某标题", "某正文内容", nil, nil)
 		if err == nil {
 			t.Fatalf("AnalyzeArticle 应返回错误, 实际得到结果 %+v", got)
 		}
@@ -241,7 +296,7 @@ func TestAnalyzeArticle(t *testing.T) {
 		f.body = `{"code":200,"message":"success","data":null}`
 
 		client := NewAIClient(f.server.URL)
-		got, err := client.AnalyzeArticle(ctx, "某标题", "某正文内容", nil)
+		got, err := client.AnalyzeArticle(ctx, "某标题", "某正文内容", nil, nil)
 		if err == nil {
 			t.Fatalf("AnalyzeArticle 应返回错误, 实际得到结果 %+v", got)
 		}

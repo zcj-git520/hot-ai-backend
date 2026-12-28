@@ -95,17 +95,16 @@ func (h *ArticleHandler) GetArticleByID(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	article, err := h.articleService.GetArticleByID(idStr)
+	// 应用 access 决策：游客拿 500 字预览 + 占位卡；登录/会员拿全文
+	// 详情额外带 related_tools（最多 3 条在线工具，键恒存在可为 []）
+	userLevel := middleware.GetUserLevelFromContext(r.Context())
+	detail, err := h.articleService.GetArticleDetail(idStr, userLevel)
 	if err != nil {
 		httpx.ErrorCtx(r.Context(), w, err)
 		return
 	}
 
-	// 应用 access 决策：游客拿 500 字预览 + 占位卡；登录/会员拿全文
-	userLevel := middleware.GetUserLevelFromContext(r.Context())
-	view := service.ToView(article, userLevel)
-
-	httpx.OkJsonCtx(r.Context(), w, types.Success(view))
+	httpx.OkJsonCtx(r.Context(), w, types.Success(detail))
 }
 
 // GetCategories 获取文章分类列表

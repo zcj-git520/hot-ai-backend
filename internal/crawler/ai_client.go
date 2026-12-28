@@ -50,6 +50,16 @@ type AIArticleRequest struct {
 	Model   string `json:"model,omitempty"`
 	// Professions 职业名清单（可选）—— 让模型顺带输出「本文影响哪些职业」
 	Professions []string `json:"professions,omitempty"`
+	// Tools 候选工具清单（可选）—— 采集器从 tools 表查的在线工具，模型从中选 0–3 个
+	// 与本文相关的工具输出 related_tool_slugs。缺省不传 → agent 返回 []。
+	Tools []AIToolRef `json:"tools,omitempty"`
+}
+
+// AIToolRef enrich 的候选工具引用（/api/enrich 请求 tools 元素，与 agent 入参对齐）。
+type AIToolRef struct {
+	Slug    string   `json:"slug"`
+	Name    string   `json:"name"`
+	Aliases []string `json:"aliases,omitempty"`
 }
 
 // AIArticleResponse AI文章分析响应
@@ -69,6 +79,8 @@ type AIArticleResponse struct {
 	Model            string   `json:"model"`
 	// ProfessionImpacts 受影响的职业与相关度
 	ProfessionImpacts []models.ProfessionImpact `json:"profession_impacts"`
+	// RelatedToolSlugs 本文相关的工具 slug（0–3，agent 已归一到候选规范 slug；缺省/非法为 []）
+	RelatedToolSlugs []string `json:"related_tool_slugs"`
 }
 
 // AIEnrichEnvelope /api/enrich 的统一契约信封 {code, message, data}
@@ -225,7 +237,10 @@ func (c *AIClient) TranslateArticle(ctx context.Context, article *models.Article
 //
 // professions 是可选的职业清单（从 professions 表查的），传进去之后模型会
 // 顺带输出「本文影响哪些职业、各自相关度」—— 「与你岗位相关度」的数据基础。
-func (c *AIClient) AnalyzeArticle(ctx context.Context, title, content string, professions []string) (*AIArticleResponse, error) {
+//
+// tools 是可选的候选工具清单（从 tools 表查的在线工具），传进去之后模型会
+// 顺带输出「本文相关的工具 slug」related_tool_slugs（0–3 个）—— 写 article_tool_relation 的依据。
+func (c *AIClient) AnalyzeArticle(ctx context.Context, title, content string, professions []string, tools []AIToolRef) (*AIArticleResponse, error) {
 	if title == "" && content == "" {
 		return nil, fmt.Errorf("标题和内容不能同时为空")
 	}
@@ -237,11 +252,12 @@ func (c *AIClient) AnalyzeArticle(ctx context.Context, title, content string, pr
 		analyzeContent = string(runes[:2000])
 	}
 
-	// /api/enrich 认 title、content 与可选的 professions，不传 model
+	// /api/enrich 认 title、content 与可选的 professions / tools，不传 model
 	req := AIArticleRequest{
 		Title:       title,
 		Content:     analyzeContent,
 		Professions: professions,
+		Tools:       tools,
 	}
 
 	var envelope AIEnrichEnvelope
@@ -263,8 +279,8 @@ func (c *AIClient) AnalyzeArticle(ctx context.Context, title, content string, pr
 }
 
 // AnalyzeArticleAndSkip 如果文章非AI相关则返回true（应跳过）
-func (c *AIClient) AnalyzeArticleAndSkip(ctx context.Context, title, content string, professions []string) (*AIArticleResponse, bool, error) {
-	result, err := c.AnalyzeArticle(ctx, title, content, professions)
+func (c *AIClient) AnalyzeArticleAndSkip(ctx context.Context, title, content string, professions []string, tools []AIToolRef) (*AIArticleResponse, bool, error) {
+	result, err := c.AnalyzeArticle(ctx, title, content, professions, tools)
 	if err != nil {
 		logx.Errorf("AI文章分析失败: %v", err)
 		return nil, false, err // 分析失败时不跳过

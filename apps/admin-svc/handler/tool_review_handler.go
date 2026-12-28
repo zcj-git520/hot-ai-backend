@@ -1,9 +1,11 @@
 package handler
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"hot-ai-backend/internal/database"
 	"hot-ai-backend/internal/models"
@@ -11,7 +13,20 @@ import (
 	"hot-ai-backend/internal/types"
 
 	"github.com/zeromicro/go-zero/rest/httpx"
+	"gorm.io/gorm"
 )
+
+// ensureToolExistsForReview 审核/退回前校验工具存在且未软删（事务内调用）。
+func ensureToolExistsForReview(tx *gorm.DB, id uint) error {
+	var ids []uint
+	if err := tx.Table("tools").Where("id = ? AND deleted_at IS NULL", id).Limit(1).Pluck("id", &ids).Error; err != nil {
+		return err
+	}
+	if len(ids) == 0 {
+		return types.NewNotFoundError(toolNotFoundMessage)
+	}
+	return nil
+}
 
 // AdminToolReviewHandler 管理后台工具审核处理器
 type AdminToolReviewHandler struct {
@@ -25,147 +40,37 @@ func NewAdminToolReviewHandler() *AdminToolReviewHandler {
 	}
 }
 
-// GetPendingTools 获取待审核工具列表
-func (h *AdminToolReviewHandler) GetPendingTools(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-
-	page := 1
-	pageSize := 20
-
-	if p := r.URL.Query().Get("page"); p != "" {
-		fmt.Sscanf(p, "%d", &page)
-	}
-	if ps := r.URL.Query().Get("page_size"); ps != "" {
-		fmt.Sscanf(ps, "%d", &pageSize)
-	}
-	if page < 1 {
-		page = 1
-	}
-	if pageSize < 1 || pageSize > 100 {
-		pageSize = 20
-	}
-
-	search := r.URL.Query().Get("search")
-	reviewStatus := r.URL.Query().Get("review_status")
-
-	// 查询工具列表，默认只查待审核
-	var tools []models.Tool
-	var total int64
-
-	query := database.GetDB().Table("tools")
-	if reviewStatus != "" {
-		query = query.Where("review_status = ?", reviewStatus)
-	}
-	// 不传 review_status 参数时，默认显示所有工具
-	_ = reviewStatus // 消除未使用警告
-
-	if search != "" {
-		query = query.Where("name LIKE ? OR description LIKE ?", "%"+search+"%", "%"+search+"%")
-	}
-
-	if err := query.Count(&total).Error; err != nil {
-		httpx.ErrorCtx(ctx, w, err)
-		return
-	}
-
-	offset := (page - 1) * pageSize
-	if err := query.Order("submitted_at DESC").Offset(offset).Limit(pageSize).Find(&tools).Error; err != nil {
-		httpx.ErrorCtx(ctx, w, err)
-		return
-	}
-
-	httpx.OkJsonCtx(ctx, w, types.Success(map[string]interface{}{
-		"list":      tools,
-		"total":     total,
-		"page":      page,
-		"page_size": pageSize,
-	}))
-}
-
-// GetToolDetailForReview 获取工具详情（含审核历史）
-func (h *AdminToolReviewHandler) GetToolDetailForReview(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-
-	idStr := getPathValue(r, "id")
-	if idStr == "" {
-		httpx.ErrorCtx(ctx, w, fmt.Errorf("缺少工具ID"))
-		return
-	}
-
-	id, err := strconv.ParseUint(idStr, 10, 32)
-	if err != nil {
-		httpx.ErrorCtx(ctx, w, fmt.Errorf("无效的工具ID"))
-		return
-	}
-
-	// 查询工具详情
-	var tool models.Tool
-	if err := database.GetDB().Table("tools").Where("id = ?", uint(id)).First(&tool).Error; err != nil {
-		httpx.ErrorCtx(ctx, w, fmt.Errorf("工具不存在"))
-		return
-	}
-
-	// 查询审核历史
-	reviews, err := h.reviewRepo.GetByToolID(ctx, uint(id))
-	if err != nil {
-		httpx.ErrorCtx(ctx, w, err)
-		return
-	}
-
-	result := map[string]interface{}{
-		"tool":   tool,
-		"reviews": reviews,
-	}
-
-	httpx.OkJsonCtx(ctx, w, types.Success(result))
-}
-
-// ApproveTool 审核通过
+// ApproveTool 审核通过（更新状态 + 写审核记录，同一事务）
 func (h *AdminToolReviewHandler) ApproveTool(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
-	idStr := getPathValue(r, "id")
-	if idStr == "" {
-		httpx.ErrorCtx(ctx, w, fmt.Errorf("缺少工具ID"))
-		return
-	}
-
-	id, err := strconv.ParseUint(idStr, 10, 32)
+	id, err := parsePathUint(r, "id")
 	if err != nil {
-		httpx.ErrorCtx(ctx, w, fmt.Errorf("无效的工具ID"))
+		httpx.ErrorCtx(ctx, w, err)
 		return
 	}
 
-	// 获取当前管理员ID（从请求头或上下文获取，这里假设从header获取）
-	adminID := r.Header.Get("X-Admin-ID")
-	if adminID == "" {
-		adminID = "system"
-	}
+	adminID := adminActor(r)
 
-	// 更新工具状态为已审核通过
-	result := database.GetDB().Table("tools").Where("id = ?", id).Updates(map[string]interface{}{
-		"review_status": "approved",
+	err = database.GetDB().Transaction(func(tx *gorm.DB) error {
+		if err := ensureToolExistsForReview(tx, id); err != nil {
+			return err
+		}
+		if err := tx.Table("tools").Where("id = ?", id).Update("review_status", "approved").Error; err != nil {
+			return err
+		}
+		record := &models.ToolReviewRecord{
+			ToolID:  id,
+			AdminID: adminID,
+			Action:  "approve",
+			Reason:  "",
+		}
+		return tx.Create(record).Error
 	})
-	if result.Error != nil {
-		httpx.ErrorCtx(ctx, w, result.Error)
+	if err != nil {
+		httpx.ErrorCtx(ctx, w, err)
 		return
 	}
-	if result.RowsAffected == 0 {
-		httpx.ErrorCtx(ctx, w, fmt.Errorf("工具不存在"))
-		return
-	}
-
-	// 创建审核记录 (临时注释，等表创建后再启用)
-	// record := &models.ToolReviewRecord{
-	// 	ToolID:  uint(id),
-	// 	AdminID: adminID,
-	// 	Action:  "approve",
-	// 	Reason:  "",
-	// }
-	// if err := h.reviewRepo.Create(ctx, record); err != nil {
-	// 	httpx.ErrorCtx(ctx, w, err)
-	// 	return
-	// }
 
 	httpx.OkJsonCtx(ctx, w, types.Success(map[string]interface{}{
 		"success": true,
@@ -173,63 +78,50 @@ func (h *AdminToolReviewHandler) ApproveTool(w http.ResponseWriter, r *http.Requ
 	}))
 }
 
-// RejectTool 审核拒绝
+// RejectTool 审核拒绝（UPDATE tools + INSERT 审核记录，同一事务；失败整体回滚）
 func (h *AdminToolReviewHandler) RejectTool(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
-	idStr := getPathValue(r, "id")
-	if idStr == "" {
-		httpx.ErrorCtx(ctx, w, fmt.Errorf("缺少工具ID"))
-		return
-	}
-
-	id, err := strconv.ParseUint(idStr, 10, 32)
+	id, err := parsePathUint(r, "id")
 	if err != nil {
-		httpx.ErrorCtx(ctx, w, fmt.Errorf("无效的工具ID"))
+		httpx.ErrorCtx(ctx, w, err)
 		return
 	}
 
 	var req struct {
 		Reason string `json:"reason"`
 	}
-	if err := httpx.ParseJsonBody(r, &req); err != nil {
-		httpx.ErrorCtx(ctx, w, err)
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		httpx.ErrorCtx(ctx, w, types.NewBadRequestError("invalid request body"))
 		return
 	}
 
-	if req.Reason == "" {
-		httpx.ErrorCtx(ctx, w, fmt.Errorf("拒绝原因不能为空"))
+	if strings.TrimSpace(req.Reason) == "" {
+		httpx.ErrorCtx(ctx, w, types.NewBadRequestError("reason is required"))
 		return
 	}
 
-	// 获取当前管理员ID
-	adminID := r.Header.Get("X-Admin-ID")
-	if adminID == "" {
-		adminID = "system"
-	}
+	adminID := adminActor(r)
 
-	// 更新工具状态为已拒绝
-	result := database.GetDB().Table("tools").Where("id = ?", id).Updates(map[string]interface{}{
-		"review_status":   "rejected",
-		"revision_reason": req.Reason,
+	err = database.GetDB().Transaction(func(tx *gorm.DB) error {
+		if err := ensureToolExistsForReview(tx, id); err != nil {
+			return err
+		}
+		if err := tx.Table("tools").Where("id = ?", id).Updates(map[string]interface{}{
+			"review_status":   "rejected",
+			"revision_reason": req.Reason,
+		}).Error; err != nil {
+			return err
+		}
+		record := &models.ToolReviewRecord{
+			ToolID:  id,
+			AdminID: adminID,
+			Action:  "reject",
+			Reason:  req.Reason,
+		}
+		return tx.Create(record).Error
 	})
-	if result.Error != nil {
-		httpx.ErrorCtx(ctx, w, result.Error)
-		return
-	}
-	if result.RowsAffected == 0 {
-		httpx.ErrorCtx(ctx, w, fmt.Errorf("工具不存在"))
-		return
-	}
-
-	// 创建审核记录
-	record := &models.ToolReviewRecord{
-		ToolID:  uint(id),
-		AdminID: adminID,
-		Action:  "reject",
-		Reason:  req.Reason,
-	}
-	if err := h.reviewRepo.Create(ctx, record); err != nil {
+	if err != nil {
 		httpx.ErrorCtx(ctx, w, err)
 		return
 	}
@@ -240,63 +132,50 @@ func (h *AdminToolReviewHandler) RejectTool(w http.ResponseWriter, r *http.Reque
 	}))
 }
 
-// RequestRevision 退回修改
+// RequestRevision 退回修改（UPDATE tools + INSERT 审核记录，同一事务；失败整体回滚）
 func (h *AdminToolReviewHandler) RequestRevision(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
-	idStr := getPathValue(r, "id")
-	if idStr == "" {
-		httpx.ErrorCtx(ctx, w, fmt.Errorf("缺少工具ID"))
-		return
-	}
-
-	id, err := strconv.ParseUint(idStr, 10, 32)
+	id, err := parsePathUint(r, "id")
 	if err != nil {
-		httpx.ErrorCtx(ctx, w, fmt.Errorf("无效的工具ID"))
+		httpx.ErrorCtx(ctx, w, err)
 		return
 	}
 
 	var req struct {
 		Reason string `json:"reason"`
 	}
-	if err := httpx.ParseJsonBody(r, &req); err != nil {
-		httpx.ErrorCtx(ctx, w, err)
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		httpx.ErrorCtx(ctx, w, types.NewBadRequestError("invalid request body"))
 		return
 	}
 
-	if req.Reason == "" {
-		httpx.ErrorCtx(ctx, w, fmt.Errorf("退回原因不能为空"))
+	if strings.TrimSpace(req.Reason) == "" {
+		httpx.ErrorCtx(ctx, w, types.NewBadRequestError("reason is required"))
 		return
 	}
 
-	// 获取当前管理员ID
-	adminID := r.Header.Get("X-Admin-ID")
-	if adminID == "" {
-		adminID = "system"
-	}
+	adminID := adminActor(r)
 
-	// 更新工具状态为需修改
-	result := database.GetDB().Table("tools").Where("id = ?", id).Updates(map[string]interface{}{
-		"review_status":   "revision_requested",
-		"revision_reason": req.Reason,
+	err = database.GetDB().Transaction(func(tx *gorm.DB) error {
+		if err := ensureToolExistsForReview(tx, id); err != nil {
+			return err
+		}
+		if err := tx.Table("tools").Where("id = ?", id).Updates(map[string]interface{}{
+			"review_status":   "revision_requested",
+			"revision_reason": req.Reason,
+		}).Error; err != nil {
+			return err
+		}
+		record := &models.ToolReviewRecord{
+			ToolID:  id,
+			AdminID: adminID,
+			Action:  "request_revision",
+			Reason:  req.Reason,
+		}
+		return tx.Create(record).Error
 	})
-	if result.Error != nil {
-		httpx.ErrorCtx(ctx, w, result.Error)
-		return
-	}
-	if result.RowsAffected == 0 {
-		httpx.ErrorCtx(ctx, w, fmt.Errorf("工具不存在"))
-		return
-	}
-
-	// 创建审核记录
-	record := &models.ToolReviewRecord{
-		ToolID:  uint(id),
-		AdminID: adminID,
-		Action:  "request_revision",
-		Reason:  req.Reason,
-	}
-	if err := h.reviewRepo.Create(ctx, record); err != nil {
+	if err != nil {
 		httpx.ErrorCtx(ctx, w, err)
 		return
 	}

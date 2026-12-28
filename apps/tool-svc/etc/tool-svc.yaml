@@ -20,6 +20,12 @@ Log:
   Level: info
   Encoding: plain
 
+# JWT 配置（OptionalAuth 解析 token 用；生产环境必须与 auth-sec/网关的 Auth 段同值）
+# AccessSecret 优先级：环境变量 TOOL_SVC_AUTH_ACCESS_SECRET > 本段 > 代码默认值
+Auth:
+  AccessSecret: your-secret-key-change-in-production
+  AccessExpire: 86400
+
 # CORS配置
 Cors:
   AllowOrigins: "*"

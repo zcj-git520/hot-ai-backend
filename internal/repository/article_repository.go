@@ -55,6 +55,7 @@ func (r *ArticleRepository) GetList(page, pageSize int, categoryCode string, key
 		"articles.category_id",
 		"articles.author",
 		"articles.published_at",
+		"articles.status",
 		"articles.created_at",
 		"articles.access_level",
 		"articles.translation_status",

@@ -4,13 +4,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 
 	"hot-ai-backend/internal/models"
 	"hot-ai-backend/internal/repository"
+	"hot-ai-backend/internal/types"
 	"hot-ai-backend/internal/utils/passwordutil"
 
 	"github.com/google/uuid"
+	"github.com/zeromicro/go-zero/core/logx"
 )
 
 // UserService 用户服务
@@ -232,15 +235,16 @@ type FavoriteListResponse struct {
 	Stats      *repository.FavoriteStats `json:"stats"`
 }
 
-// CreateFavorite 创建收藏
+// CreateFavorite 创建收藏（幂等：同一用户已收藏同一 type+target_id 时直接返回已有行，不新增）
 func (s *FavoriteService) CreateFavorite(ctx context.Context, userID string, req *CreateFavoriteRequest) (*models.Favorite, error) {
 	// 检查是否已收藏
 	existing, err := s.favoriteRepo.FindByTarget(ctx, userID, req.Type, req.TargetID)
 	if err != nil {
-		return nil, fmt.Errorf("failed to check existing favorite: %w", err)
+		logx.WithContext(ctx).Errorf("CreateFavorite: find existing failed: %v", err)
+		return nil, types.NewInternalServerError("internal server error")
 	}
 	if existing != nil {
-		return nil, errors.New("already favorited")
+		return existing, nil
 	}
 
 	favorite := &models.Favorite{
@@ -256,28 +260,35 @@ func (s *FavoriteService) CreateFavorite(ctx context.Context, userID string, req
 
 	err = s.favoriteRepo.Create(ctx, favorite)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create favorite: %w", err)
+		logx.WithContext(ctx).Errorf("CreateFavorite: create failed: %v", err)
+		return nil, types.NewInternalServerError("internal server error")
 	}
 
 	return favorite, nil
 }
 
-// DeleteFavorite 删除收藏
+// DeleteFavorite 删除收藏（favoriteID 是 favorites 表主键）
+// 不存在 → 404；他人收藏 → 403；其他内部错误 → 500（不泄露底层错误文本）。
 func (s *FavoriteService) DeleteFavorite(ctx context.Context, userID, favoriteID string) error {
 	favorite, err := s.favoriteRepo.GetByID(ctx, favoriteID)
 	if err != nil {
-		return fmt.Errorf("failed to get favorite: %w", err)
+		logx.WithContext(ctx).Errorf("DeleteFavorite: get favorite %s failed: %v", favoriteID, err)
+		return types.NewInternalServerError("internal server error")
 	}
 	if favorite == nil {
-		return errors.New("favorite not found")
+		return types.NewNotFoundError("favorite not found")
 	}
 
 	// 验证所有权
 	if favorite.UserID != userID {
-		return errors.New("permission denied")
+		return types.NewForbiddenError("permission denied")
 	}
 
-	return s.favoriteRepo.Delete(ctx, favoriteID)
+	if err := s.favoriteRepo.Delete(ctx, favoriteID); err != nil {
+		logx.WithContext(ctx).Errorf("DeleteFavorite: delete favorite %s failed: %v", favoriteID, err)
+		return types.NewInternalServerError("internal server error")
+	}
+	return nil
 }
 
 // BatchDeleteFavorites 批量删除收藏
@@ -291,18 +302,35 @@ func (s *FavoriteService) BatchDeleteFavorites(ctx context.Context, userID strin
 }
 
 // GetFavoriteList 获取收藏列表
+// page/pageSize 由 handler 校验为正整数；page 超出总页数时返回空 items，total 不变。
 func (s *FavoriteService) GetFavoriteList(ctx context.Context, userID string, page, pageSize int64, favType *string) (*FavoriteListResponse, error) {
-	offset := (page - 1) * pageSize
+	if page < 1 {
+		page = 1
+	}
+	if pageSize < 1 {
+		pageSize = 20
+	}
+	var offset int64
+	if page > 1 {
+		// 防 int64 溢出：page 极大时 offset 取 MaxInt64（查询结果自然为空）
+		if page-1 > math.MaxInt64/pageSize {
+			offset = math.MaxInt64
+		} else {
+			offset = (page - 1) * pageSize
+		}
+	}
 
 	items, total, err := s.favoriteRepo.ListByUserID(ctx, userID, int(offset), int(pageSize), favType)
 	if err != nil {
-		return nil, fmt.Errorf("failed to get favorites: %w", err)
+		logx.WithContext(ctx).Errorf("GetFavoriteList: list failed: %v", err)
+		return nil, types.NewInternalServerError("internal server error")
 	}
 
 	// 获取统计
 	stats, err := s.favoriteRepo.GetStats(ctx, userID)
 	if err != nil {
-		return nil, fmt.Errorf("failed to get stats: %w", err)
+		logx.WithContext(ctx).Errorf("GetFavoriteList: stats failed: %v", err)
+		return nil, types.NewInternalServerError("internal server error")
 	}
 
 	// 转换响应
@@ -320,7 +348,11 @@ func (s *FavoriteService) GetFavoriteList(ctx context.Context, userID string, pa
 		}
 	}
 
-	totalPages := (total + pageSize - 1) / pageSize
+	// total_pages = ceil(total / page_size)，用 div/mod 避免 total+pageSize-1 溢出
+	totalPages := total / pageSize
+	if total%pageSize != 0 {
+		totalPages++
+	}
 
 	return &FavoriteListResponse{
 		Items:      itemResponses,

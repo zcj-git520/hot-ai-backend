@@ -433,7 +433,7 @@ func TestAnalyzeArticlePassesProfessions(t *testing.T) {
 	defer srv.Close()
 
 	client := NewAIClient(srv.URL)
-	resp, err := client.AnalyzeArticle(context.Background(), "标题", "正文内容足够长", []string{"交互设计师"})
+	resp, err := client.AnalyzeArticle(context.Background(), "标题", "正文内容足够长", []string{"交互设计师"}, nil)
 	if err != nil {
 		t.Fatalf("分析失败: %v", err)
 	}

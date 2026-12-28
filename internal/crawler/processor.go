@@ -69,6 +69,9 @@ func ProcessAndStoreArticle(ctx context.Context, article models.Article, db *gor
 
 	// 4. AI文章分析（优先进行，判断是否AI相关）
 	var aiResult *AIArticleResponse
+	// 候选工具清单（只含在线工具）：enrich 用它产出 related_tool_slugs，
+	// 收到响应后也用同一份清单把 slug 映射成 tool_id 写 article_tool_relation。
+	var enrichTools []ToolCandidate
 	if aiClient != nil {
 		// 把职业清单一起传给模型，模型才知道有哪些职业可选，
 		// 也才可能输出「本文影响哪些职业、各自相关度」。
@@ -77,7 +80,16 @@ func ProcessAndStoreArticle(ctx context.Context, article models.Article, db *gor
 			// 查不到职业清单不该中断采集 —— 只是少一段职业影响而已。
 			logx.Errorf("查职业清单失败: %v", err)
 		}
-		result, _, _ := aiClient.AnalyzeArticleAndSkip(ctx, article.Title, article.Content, professions)
+		// 候选工具清单（slug/name/aliases，仅在线工具）；查不到同样不中断采集。
+		var errTools error
+		enrichTools, errTools = LoadOnlineToolsForEnrich(db)
+		if errTools != nil {
+			logx.Errorf("查工具清单失败: %v", errTools)
+			enrichTools = nil
+		}
+		result, _, _ := aiClient.AnalyzeArticleAndSkip(
+			ctx, article.Title, article.Content, professions, ToolCandidatesToAIToolRefs(enrichTools),
+		)
 		aiResult = result
 
 		// 使用AI分析结果补充文章信息
@@ -202,6 +214,19 @@ func ProcessAndStoreArticle(ctx context.Context, article models.Article, db *gor
 	// 12. 处理标签关联
 	if len(tags) > 0 {
 		processArticleTags(db, article.ID, tags)
+	}
+
+	// 13. 写 AI 产出的文章-工具关联（article_tool_relation, source='ai'）。
+	//     放在文章已成功入库之后，且是 best-effort：写关联失败只记日志，
+	//     不让它影响文章发布（不改返回值、不回滚文章）—— 关联缺了以后还能靠
+	//     backfill-ai 兜底/重跑补上，文章丢了就没了。
+	if aiResult != nil && len(aiResult.RelatedToolSlugs) > 0 {
+		written, relErr := WriteAIArticleToolRelations(db, article.ID, aiResult.RelatedToolSlugs, enrichTools)
+		if relErr != nil {
+			logx.Errorf("写文章-工具关联失败（不影响文章发布, article_id=%d）: %v", article.ID, relErr)
+		} else if written > 0 {
+			logx.Infof("写入文章-工具关联 %d 条（article_id=%d）", written, article.ID)
+		}
 	}
 
 	logx.Infof("文章存储成功: %s (ID: %d)", article.Title, article.ID)

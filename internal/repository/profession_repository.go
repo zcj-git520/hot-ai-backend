@@ -3,6 +3,8 @@ package repository
 import (
 	"strings"
 
+	"gorm.io/gorm"
+
 	"hot-ai-backend/internal/database"
 	"hot-ai-backend/internal/models"
 )
@@ -109,10 +111,17 @@ func (r *ProfessionRepository) GetImpactAnalysis(professionID uint) (*models.Pro
 	return &analysis, nil
 }
 
-// GetTransitionAdvice 获取职业转型建议
+// GetTransitionAdvice 获取职业转型建议。
+// 注意：不读旧 JSON 列 recommended_tools（显式列出其余列）；推荐工具由
+// profession_tool_relation JOIN tools 派生（见 fillTransitionAdviceTools）。
 func (r *ProfessionRepository) GetTransitionAdvice(professionID uint) (*models.ProfessionTransitionAdvice, error) {
 	var advice models.ProfessionTransitionAdvice
-	if err := database.GetDB().Where("profession_id = ?", professionID).First(&advice).Error; err != nil {
+	err := database.GetDB().
+		Select("id, profession_id, transition_paths, recommended_skills, recommended_paths, "+
+			"related_articles, advice_summary, created_at, updated_at").
+		Where("profession_id = ?", professionID).
+		First(&advice).Error
+	if err != nil {
 		return nil, err
 	}
 	return &advice, nil
@@ -165,6 +174,9 @@ func (r *ProfessionRepository) fillProfessionData(profession *models.Profession)
 	// 获取转型建议 (JSON 字段由自定义类型自动解析)
 	advice, err := r.GetTransitionAdvice(profession.ID)
 	if err == nil {
+		// recommended_tools / recommended_tool_cards 以 profession_tool_relation 为唯一数据源
+		// （不读旧 JSON 列、不写库）；恒存在，空时为 []。查询失败降级为空数组。
+		fillTransitionAdviceTools(advice, profession.ID)
 		profession.TransitionAdvice = advice
 	}
 
@@ -173,6 +185,26 @@ func (r *ProfessionRepository) fillProfessionData(profession *models.Profession)
 	if err == nil {
 		profession.MarketData = market
 	}
+}
+
+// fillTransitionAdviceTools 用 profession_tool_relation JOIN tools（在线过滤）派生
+// recommended_tools（slug 数组）与 recommended_tool_cards（对象数组），两者同源同序：
+// profession_tool_relation.sort_order ASC, profession_tool_relation.tool_id ASC。
+// 无论有无数据都保证两字段为非 nil 切片（JSON 为 []）；查询失败时降级为空数组。
+func fillTransitionAdviceTools(advice *models.ProfessionTransitionAdvice, professionID uint) {
+	advice.RecommendedTools = models.JSONStringList{}
+	advice.RecommendedToolCards = []models.ProfessionToolCard{}
+
+	cards, err := GetProfessionToolCards(professionID)
+	if err != nil {
+		return
+	}
+	slugs := make([]string, 0, len(cards))
+	for _, card := range cards {
+		slugs = append(slugs, card.Slug)
+	}
+	advice.RecommendedTools = models.JSONStringList(slugs)
+	advice.RecommendedToolCards = cards
 }
 
 // Search 搜索职业
@@ -227,25 +259,38 @@ func (r *ProfessionRepository) SearchByKeyword(keyword string, page, pageSize in
 		return r.GetList(page, pageSize, 0, "", "")
 	}
 
-	db := database.GetDB().Model(&models.Profession{}).Where("professions.status = ?", 1)
-
-	// 尝试 FULLTEXT 搜索
-	searchQuery := "MATCH(name, description) AGAINST(? IN BOOLEAN MODE)"
-	var countResult int64
-	if err := db.Where(searchQuery, keyword).Count(&countResult).Error; err == nil && countResult > 0 {
-		db = db.Where(searchQuery, keyword)
-	} else {
-		// 降级为 LIKE 搜索
-		searchPattern := "%" + keyword + "%"
-		db = db.Where("professions.name LIKE ? OR professions.description LIKE ?", searchPattern, searchPattern)
+	// ⚠ 每次查询都用全新的 session 构造 *gorm.DB。
+	// GORM 的链式调用会复用同一个 statement：如果在同一个 db 上先跑一次失败的
+	// FULLTEXT 查询（professions 没有 FULLTEXT 索引 → 1191），残留的 MATCH 子句
+	// 和 Error 会把后续降级 LIKE 查询一起带崩（线上 /api/professions/search
+	// 全 400 的根因）。探测与最终查询完全隔离，互不污染。
+	baseQuery := func() *gorm.DB {
+		return database.GetDB().Session(&gorm.Session{}).
+			Model(&models.Profession{}).
+			Where("professions.status = ?", 1)
 	}
 
-	if err := db.Count(&total).Error; err != nil {
+	// 1) 探测 FULLTEXT 是否可用且有命中（独立 session；失败直接忽略）
+	searchQuery := "MATCH(name, description) AGAINST(? IN BOOLEAN MODE)"
+	var fulltextCount int64
+	fulltextOK := baseQuery().Where(searchQuery, keyword).Count(&fulltextCount).Error == nil && fulltextCount > 0
+
+	// 2) 最终查询：FULLTEXT 可用且有命中走 FULLTEXT，否则降级 LIKE（计数与分页各用全新 session）
+	newQuery := func() *gorm.DB {
+		q := baseQuery()
+		if fulltextOK {
+			return q.Where(searchQuery, keyword)
+		}
+		searchPattern := "%" + keyword + "%"
+		return q.Where("professions.name LIKE ? OR professions.description LIKE ?", searchPattern, searchPattern)
+	}
+
+	if err := newQuery().Count(&total).Error; err != nil {
 		return nil, 0, err
 	}
 
 	offset := (page - 1) * pageSize
-	if err := db.Order("professions.risk_score DESC").Offset(offset).Limit(pageSize).Find(&professions).Error; err != nil {
+	if err := newQuery().Order("professions.risk_score DESC").Offset(offset).Limit(pageSize).Find(&professions).Error; err != nil {
 		return nil, 0, err
 	}
 

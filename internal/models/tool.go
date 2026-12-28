@@ -15,6 +15,20 @@ type ToolCategory struct {
 	CreatedAt   time.Time `json:"created_at"`
 	UpdatedAt   time.Time `json:"updated_at"`
 	DeletedAt   *time.Time `json:"deleted_at"`
+	// ToolCount 该分类下在线工具数（status=1 AND is_online=1 AND deleted_at IS NULL；0 工具的分类不返回）
+	ToolCount int64 `json:"tool_count"`
+}
+
+// ToolProfessionChip 工具列表项的 profession_chips 元素
+// （来自 profession_tool_relation JOIN professions，按 sort_order ASC, id ASC 取前 3 个）
+type ToolProfessionChip struct {
+	ID         uint   `json:"id"`
+	Name       string `json:"name"`
+	Slug       string `json:"slug"`
+	RiskLevel  string `json:"risk_level"`
+	RiskScore  int    `json:"risk_score"`
+	SceneLabel string `json:"scene_label"`
+	Reason     string `json:"reason"`
 }
 
 // Tool 工具
@@ -33,7 +47,8 @@ type Tool struct {
 	Rating          float64 `json:"rating"`
 	ReviewCount     int     `json:"review_count"`
 	ViewCount       int     `json:"view_count"`
-	Popularity      int     `json:"popularity"`
+	// Popularity 列保留一个版本但不再对外返回（PRD §7.1/§9.21）；详情旧扫描代码 T6 再清理
+	Popularity      int     `json:"-"`
 	Tags            []string `json:"tags"`
 	Featured        bool    `json:"featured"`
 	Status          int8    `json:"status"`
@@ -53,6 +68,17 @@ type Tool struct {
 
 	// 权限相关字段
 	AccessLevel     int       `json:"access_level"`     // 0=游客, 1=普通用户, 2=会员
+
+	// 列表/详情扩展字段（P0，只增不删）
+	CategoryName    string               `json:"category_name"`    // tool_categories.name（LEFT JOIN）
+	PricingModel    string               `json:"pricing_model"`    // free/freemium/paid/opensource
+	UseCases        []string             `json:"use_cases"`        // JSON 列 → string[]；NULL → []
+	HotRank         int                  `json:"hot_rank"`         // 1..19，越大越前
+	Aliases         []string             `json:"aliases"`          // JSON 列 → string[]；NULL → []
+	TagSlugs        []string             `json:"tag_slugs"`        // 与 Tags 按位等长的 slug 数组
+	ProfessionChips []ToolProfessionChip `json:"profession_chips"` // ≤3；来自 profession_tool_relation JOIN professions
+	// IsFavorited 仅登录时返回（*bool + omitempty：nil → JSON 不含该键；匿名保持 nil）
+	IsFavorited     *bool                `json:"is_favorited,omitempty"`
 }
 
 // ToolReview 用户评测

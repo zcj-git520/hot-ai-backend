@@ -103,16 +103,15 @@ func (h *LearningPathHandler) GetLearningPathByID(w http.ResponseWriter, r *http
 		return
 	}
 
-	path, err := h.learningPathService.GetLearningPathByID(uint(id))
+	// 详情：根 tools（仅路径级 chapter_id=0）+ chapters_view[].tools，键恒存在可为 []
+	userLevel := middleware.GetUserLevelFromContext(ctx)
+	detail, err := h.learningPathService.GetLearningPathDetailByID(uint(id), userLevel)
 	if err != nil {
 		httpx.ErrorCtx(ctx, w, err)
 		return
 	}
 
-	userLevel := middleware.GetUserLevelFromContext(ctx)
-	view := service.ToLearningPathView(path, userLevel)
-
-	httpx.OkJsonCtx(ctx, w, types.Success(view))
+	httpx.OkJsonCtx(ctx, w, types.Success(detail))
 }
 
 // GetLearningPathBySlug 根据slug获取学习路径详情
@@ -124,16 +123,15 @@ func (h *LearningPathHandler) GetLearningPathBySlug(w http.ResponseWriter, r *ht
 		return
 	}
 
-	path, err := h.learningPathService.GetLearningPathBySlug(slug)
+	// 详情：根 tools（仅路径级 chapter_id=0）+ chapters_view[].tools，键恒存在可为 []
+	userLevel := middleware.GetUserLevelFromContext(ctx)
+	detail, err := h.learningPathService.GetLearningPathDetailBySlug(slug, userLevel)
 	if err != nil {
 		httpx.ErrorCtx(ctx, w, err)
 		return
 	}
 
-	userLevel := middleware.GetUserLevelFromContext(ctx)
-	view := service.ToLearningPathView(path, userLevel)
-
-	httpx.OkJsonCtx(ctx, w, types.Success(view))
+	httpx.OkJsonCtx(ctx, w, types.Success(detail))
 }
 
 // GetPathChapters 获取路径的所有章节
@@ -172,21 +170,13 @@ func (h *LearningPathHandler) GetPathChapters(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	chapters, err := h.learningPathService.GetPathChapters(uint(pathID))
+	// 章节列表：每章带 tools（恒存在可为 []）
+	userLevel := middleware.GetUserLevelFromContext(ctx)
+	views, err := h.learningPathService.GetPathChaptersView(uint(pathID), userLevel)
 	if err != nil {
 		httpx.ErrorCtx(ctx, w, err)
 		return
 	}
-
-	// 获取父路径的 access level，章节 effective = max(父, 子)
-	var pathAccessLevel int
-	if path, perr := h.learningPathService.GetLearningPathByID(uint(pathID)); perr == nil && path != nil {
-		pathAccessLevel = path.AccessLevel
-	}
-
-	// Apply access control based on user level
-	userLevel := middleware.GetUserLevelFromContext(ctx)
-	views := service.PathChapterListView(chapters, userLevel, pathAccessLevel)
 
 	httpx.OkJsonCtx(ctx, w, types.Success(views))
 }
@@ -224,6 +214,8 @@ func (h *LearningPathHandler) GetChapterByID(w http.ResponseWriter, r *http.Requ
 	// Apply access control based on user level
 	userLevel := middleware.GetUserLevelFromContext(ctx)
 	chapterView := service.ToPathChapterView(chapter, userLevel, pathAccessLevel)
+	// 章节详情 chapter.tools（恒存在可为 []）
+	chapterView.Tools = h.learningPathService.GetChapterTools(chapter.PathID, chapter.ID)
 
 	result := map[string]interface{}{
 		"chapter": chapterView,
@@ -279,6 +271,8 @@ func (h *LearningPathHandler) GetChapterBySlug(w http.ResponseWriter, r *http.Re
 	// Apply access control based on user level
 	userLevel := middleware.GetUserLevelFromContext(ctx)
 	chapterView := service.ToPathChapterView(chapter, userLevel, pathAccessLevel)
+	// 章节详情 chapter.tools（恒存在可为 []）
+	chapterView.Tools = h.learningPathService.GetChapterTools(chapter.PathID, chapter.ID)
 
 	result := map[string]interface{}{
 		"chapter": chapterView,
@@ -428,6 +422,8 @@ func (h *LearningPathHandler) GetPathDashboard(w http.ResponseWriter, r *http.Re
 	userLevel := middleware.GetUserLevelFromContext(ctx)
 	pathView := service.ToLearningPathView(path, userLevel)
 	chapterViews := service.PathChapterListView(chapters, userLevel)
+	h.learningPathService.AttachChapterTools(path.ID, pathView.ChaptersView)
+	h.learningPathService.AttachChapterTools(uint(pathID), chapterViews)
 
 	httpx.OkJsonCtx(ctx, w, types.Success(map[string]interface{}{
 		"path":               pathView,

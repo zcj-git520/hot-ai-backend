@@ -138,12 +138,16 @@ type ProfessionTransitionAdvice struct {
 	ProfessionID      uint           `gorm:"column:profession_id;not null;uniqueIndex:uk_profession_id;index:idx_profession_id" json:"profession_id"`
 	TransitionPaths   JSONStringList `gorm:"column:transition_paths;type:json" json:"transition_paths,omitempty"`
 	RecommendedSkills JSONStringList `gorm:"column:recommended_skills;type:json" json:"recommended_skills,omitempty"`
-	RecommendedTools  JSONStringList `gorm:"column:recommended_tools;type:json" json:"recommended_tools,omitempty"`
-	RecommendedPaths  JSONPathList   `gorm:"column:recommended_paths;type:json" json:"recommended_paths,omitempty"`
-	RelatedArticles   JSONIntArray   `gorm:"column:related_articles;type:json" json:"related_articles,omitempty"`
-	AdviceSummary     string         `gorm:"column:advice_summary;type:text" json:"advice_summary,omitempty"`
-	CreatedAt         time.Time      `gorm:"column:created_at" json:"created_at"`
-	UpdatedAt         time.Time      `gorm:"column:updated_at" json:"updated_at"`
+	// RecommendedTools 推荐工具 slug 数组（string[]，类型不变；T11 起由 profession_tool_relation JOIN tools 派生，
+	// 不再读旧 JSON 列 profession_transition_advice.recommended_tools；恒存在可为 []）
+	RecommendedTools JSONStringList `gorm:"column:recommended_tools;type:json" json:"recommended_tools"`
+	// RecommendedToolCards 推荐工具卡片（T11 新增；同源同序，恒存在可为 []）
+	RecommendedToolCards []ProfessionToolCard `gorm:"-" json:"recommended_tool_cards"`
+	RecommendedPaths     JSONPathList         `gorm:"column:recommended_paths;type:json" json:"recommended_paths,omitempty"`
+	RelatedArticles      JSONIntArray         `gorm:"column:related_articles;type:json" json:"related_articles,omitempty"`
+	AdviceSummary        string               `gorm:"column:advice_summary;type:text" json:"advice_summary,omitempty"`
+	CreatedAt            time.Time            `gorm:"column:created_at" json:"created_at"`
+	UpdatedAt            time.Time            `gorm:"column:updated_at" json:"updated_at"`
 }
 
 // JSONPathList 推荐路径列表

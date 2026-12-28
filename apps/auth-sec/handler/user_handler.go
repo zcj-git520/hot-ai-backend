@@ -1,14 +1,12 @@
 package handler
 
 import (
-	"errors"
 	"hot-ai-backend/apps/auth-sec/middleware"
 	"net/http"
 
 	"hot-ai-backend/internal/service"
 	"hot-ai-backend/internal/types"
 
-	"github.com/gorilla/mux"
 	"github.com/zeromicro/go-zero/rest/httpx"
 )
 
@@ -30,7 +28,7 @@ func NewUserHandler(userService *service.UserService, favoriteService *service.F
 func (h *UserHandler) GetProfile(w http.ResponseWriter, r *http.Request) {
 	userID := middleware.GetUserIDFromContext(r.Context())
 	if userID == "" {
-		httpx.ErrorCtx(r.Context(), w, errors.New("unauthorized"))
+		httpx.ErrorCtx(r.Context(), w, types.NewUnauthorizedError("unauthorized"))
 		return
 	}
 
@@ -47,7 +45,7 @@ func (h *UserHandler) GetProfile(w http.ResponseWriter, r *http.Request) {
 func (h *UserHandler) UpdateProfile(w http.ResponseWriter, r *http.Request) {
 	userID := middleware.GetUserIDFromContext(r.Context())
 	if userID == "" {
-		httpx.ErrorCtx(r.Context(), w, errors.New("unauthorized"))
+		httpx.ErrorCtx(r.Context(), w, types.NewUnauthorizedError("unauthorized"))
 		return
 	}
 
@@ -72,7 +70,7 @@ func (h *UserHandler) UpdateProfile(w http.ResponseWriter, r *http.Request) {
 func (h *UserHandler) UpdatePreferences(w http.ResponseWriter, r *http.Request) {
 	userID := middleware.GetUserIDFromContext(r.Context())
 	if userID == "" {
-		httpx.ErrorCtx(r.Context(), w, errors.New("unauthorized"))
+		httpx.ErrorCtx(r.Context(), w, types.NewUnauthorizedError("unauthorized"))
 		return
 	}
 
@@ -97,7 +95,7 @@ func (h *UserHandler) UpdatePreferences(w http.ResponseWriter, r *http.Request) 
 func (h *UserHandler) ChangePassword(w http.ResponseWriter, r *http.Request) {
 	userID := middleware.GetUserIDFromContext(r.Context())
 	if userID == "" {
-		httpx.ErrorCtx(r.Context(), w, errors.New("unauthorized"))
+		httpx.ErrorCtx(r.Context(), w, types.NewUnauthorizedError("unauthorized"))
 		return
 	}
 
@@ -119,16 +117,26 @@ func (h *UserHandler) ChangePassword(w http.ResponseWriter, r *http.Request) {
 }
 
 // GetFavorites 获取收藏列表
+// Query: page（默认 1）、page_size（默认 20）、type（可选）
+// page / page_size 非正整数 → 400 JSON；page 超界 → 200 空 items，total 不变。
 func (h *UserHandler) GetFavorites(w http.ResponseWriter, r *http.Request) {
 	userID := middleware.GetUserIDFromContext(r.Context())
 	if userID == "" {
-		httpx.ErrorCtx(r.Context(), w, errors.New("unauthorized"))
+		httpx.ErrorCtx(r.Context(), w, types.NewUnauthorizedError("unauthorized"))
 		return
 	}
 
 	// 解析查询参数
-	page := int64(1)
-	pageSize := int64(20)
+	page, err := types.ParseQueryPositiveInt64(r, "page", 1)
+	if err != nil {
+		httpx.ErrorCtx(r.Context(), w, err)
+		return
+	}
+	pageSize, err := types.ParseQueryPositiveInt64(r, "page_size", 20)
+	if err != nil {
+		httpx.ErrorCtx(r.Context(), w, err)
+		return
+	}
 	favType := r.URL.Query().Get("type")
 	var favTypePtr *string
 	if favType != "" {
@@ -145,16 +153,17 @@ func (h *UserHandler) GetFavorites(w http.ResponseWriter, r *http.Request) {
 }
 
 // AddFavorite 添加收藏
+// 同一用户重复收藏同一 (type, target_id) 幂等：返回 200 + 已有收藏行，不新增行。
 func (h *UserHandler) AddFavorite(w http.ResponseWriter, r *http.Request) {
 	userID := middleware.GetUserIDFromContext(r.Context())
 	if userID == "" {
-		httpx.ErrorCtx(r.Context(), w, errors.New("unauthorized"))
+		httpx.ErrorCtx(r.Context(), w, types.NewUnauthorizedError("unauthorized"))
 		return
 	}
 
 	var req service.CreateFavoriteRequest
 	if err := httpx.Parse(r, &req); err != nil {
-		httpx.ErrorCtx(r.Context(), w, err)
+		httpx.ErrorCtx(r.Context(), w, types.NewBadRequestError(err.Error()))
 		return
 	}
 
@@ -171,18 +180,19 @@ func (h *UserHandler) AddFavorite(w http.ResponseWriter, r *http.Request) {
 }
 
 // DeleteFavorite 删除收藏
+// 路径参数 :id 是 favorite 行的 id（不是 tool id）。
+// 不存在 → 404 JSON；删除他人收藏 → 403 JSON；未登录（中间件）→ 401 JSON。
 func (h *UserHandler) DeleteFavorite(w http.ResponseWriter, r *http.Request) {
 	userID := middleware.GetUserIDFromContext(r.Context())
 	if userID == "" {
-		httpx.ErrorCtx(r.Context(), w, errors.New("unauthorized"))
+		httpx.ErrorCtx(r.Context(), w, types.NewUnauthorizedError("unauthorized"))
 		return
 	}
 
-	// 从 URL 路径获取收藏 ID - 使用 gorilla/mux 解析
-	vars := mux.Vars(r)
-	favoriteID := vars["id"]
+	// go-zero 的路径参数在 request context 里（pathvar.Vars），不是 gorilla/mux
+	favoriteID := getPathValue(r, "id")
 	if favoriteID == "" {
-		httpx.ErrorCtx(r.Context(), w, errors.New("missing favorite id"))
+		httpx.ErrorCtx(r.Context(), w, types.NewBadRequestError("missing favorite id"))
 		return
 	}
 

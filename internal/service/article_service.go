@@ -83,6 +83,33 @@ func (s *ArticleService) GetArticleByID(idStr string) (*models.Article, error) {
 	return article, nil
 }
 
+// ArticleDetailView 文章详情响应 = ArticleView + related_tools（PRD v1.5 §5.2 / §7.2）
+type ArticleDetailView struct {
+	*ArticleView
+	// RelatedTools 相关工具（最多 3 条在线工具；键恒存在，可为 []）
+	RelatedTools []models.ArticleRelatedTool `json:"related_tools"`
+}
+
+// GetArticleDetail 获取文章详情视图（含 related_tools）。
+// related_tools：article_tool_relation JOIN tools，仅在线工具，按 score DESC, tool_id ASC，最多 3 条；
+// 查询失败降级为空数组（区块空态），不影响文章详情其余字段。
+func (s *ArticleService) GetArticleDetail(idStr string, userLevel int) (*ArticleDetailView, error) {
+	article, err := s.GetArticleByID(idStr)
+	if err != nil {
+		return nil, err
+	}
+
+	tools, err := repository.GetArticleRelatedTools(article.ID, 3)
+	if err != nil || tools == nil {
+		tools = []models.ArticleRelatedTool{}
+	}
+
+	return &ArticleDetailView{
+		ArticleView:  ToView(article, userLevel),
+		RelatedTools: tools,
+	}, nil
+}
+
 // GetCategories 获取文章分类列表
 func (s *ArticleService) GetCategories() ([]models.Category, error) {
 	return s.articleRepo.GetCategories()
