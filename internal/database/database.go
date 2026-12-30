@@ -50,6 +50,20 @@ func GetDB() *gorm.DB {
 	return DB
 }
 
+// InitDBFromGorm 用已有的 gorm 连接初始化全局 DB。
+//
+// 给那些自己建连接的场景用（cmd/push-worker、cmd/weekly-digest）：
+// 它们需要带额外参数的连接（超时、prepare statement 等），
+// 不想走 InitDB 的 DSN 拼装路径。仓储层统一走 database.GetDB()，
+// 所以这里把连接挂到全局即可。
+func InitDBFromGorm(db *gorm.DB) error {
+	if db == nil {
+		return fmt.Errorf("gorm db is nil")
+	}
+	DB = db
+	return nil
+}
+
 // AutoMigrate 自动迁移数据库表
 func AutoMigrate() error {
 	if DB == nil {

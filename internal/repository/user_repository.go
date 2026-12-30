@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"hot-ai-backend/internal/database"
@@ -22,6 +23,8 @@ type UserRepository interface {
 
 	// 查询
 	FindUsers(ctx context.Context, offset, limit int, status *models.UserStatus) ([]*models.User, int64, error)
+	// FindSubscribers 查找开启了某个邮件通知开关的活跃用户（按 ID 分页扫）
+	FindSubscribers(ctx context.Context, channel string, afterID string, limit int) ([]models.User, error)
 	UpdateLastLogin(ctx context.Context, id, ip string) error
 	GetUserCount() (int64, error)
 
@@ -188,6 +191,61 @@ func (r *userRepository) GetUserCount() (int64, error) {
 		return 0, err
 	}
 	return total, nil
+}
+
+// FindSubscribers 查找开启了某个邮件通知开关的活跃用户（按 ID 分页扫）。
+//
+// channel 取值：new_content / weekly_digest / system_update
+//
+// 实现要点：
+//   - preferences 是 JSON 列，用 JSON_UNQUOTE(JSON_EXTRACT(...)) 取值判断开关。
+//     为什么不直接写 JSON_EXTRACT(...) = true：
+//     MySQL 里 JSON_EXTRACT 返回 JSON 值，跟 true 比较没问题；
+//     但 MariaDB（生产库是 MariaDB 11.8）的 JSON 是 LONGTEXT 的别名，
+//     JSON_EXTRACT 返回的是字符串 'true'，跟布尔 true 比较会得到 false
+//     —— 那样会一个人都选不出来。JSON_UNQUOTE 在两边都返回字符串 'true'，
+//     再跟字符串 'true' 比，行为一致。
+//   - 开关缺失等同于关闭：JSON_EXTRACT 返回 NULL，条件不成立。
+//   - 不按 email_verified 过滤：邮箱验证链路是半成品
+//     （AuthService.SendVerificationEmail 只打日志不发信），
+//     该字段大面积为 false，拿它当过滤条件会一个人都选不出来。
+//   - 必须分页扫（每页 500）而不是一次全量 —— 订阅者多了以后
+//     全量查询会把内存和连接都吃满。
+func (r *userRepository) FindSubscribers(ctx context.Context, channel string, afterID string, limit int) ([]models.User, error) {
+	var users []models.User
+
+	// JSON 路径是拼进 SQL 字面量的，不能用 ? 占位符
+	// （? 在 JSON 路径里会被当成绑定参数占位符）。所以先做白名单映射，
+	// 保证拼进去的永远是三个固定字面量之一。
+	jsonPath, ok := subscriberJSONPaths[channel]
+	if !ok {
+		return nil, fmt.Errorf("unsupported notification channel: %q", channel)
+	}
+
+	query := r.db.WithContext(ctx).Model(&models.User{}).
+		Where("status = ?", models.UserStatusActive).
+		Where("email IS NOT NULL AND email <> ''").
+		Where(fmt.Sprintf("JSON_UNQUOTE(JSON_EXTRACT(preferences, '%s')) = 'true'", jsonPath)).
+		Order("id ASC")
+
+	if afterID != "" {
+		query = query.Where("id > ?", afterID)
+	}
+	if limit <= 0 || limit > 500 {
+		limit = 500
+	}
+
+	err := query.Limit(limit).Find(&users).Error
+	return users, err
+}
+
+// subscriberJSONPaths 邮件通知开关 → users.preferences 里的 JSON 路径白名单。
+//
+// 只允许这三个值进 SQL 字面量（防注入）。
+var subscriberJSONPaths = map[string]string{
+	"new_content":   "$.email_notifications.new_content",
+	"weekly_digest": "$.email_notifications.weekly_digest",
+	"system_update": "$.email_notifications.system_update",
 }
 
 // GetUsers 获取用户列表（分页、筛选）

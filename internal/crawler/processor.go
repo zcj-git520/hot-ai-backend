@@ -13,6 +13,7 @@ import (
 
 	"github.com/zeromicro/go-zero/core/logx"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // ProcessAndStoreArticle 处理并存储文章到数据库
@@ -191,8 +192,45 @@ func ProcessAndStoreArticle(ctx context.Context, article models.Article, db *gor
 	// 用清洗后的原文算，不受翻译影响，保证同一篇文章不同 URL 指纹稳定。
 	article.ContentFingerprint = fingerprint
 
-	// 10. 创建文章
-	if err := db.Create(&article).Error; err != nil {
+	// 10. 创建文章（与「发布事件 outbox」在同一事务里）
+	//
+	// 为什么用 outbox 而不是在这里直接发信：
+	//   - smtp.SendMail 是同步阻塞的（单封 0.5~3 秒），采集器是单 goroutine
+	//     30 秒一轮，在入库路径里发信会把采集积压；
+	//   - ProcessAndStoreArticle 的跳过路径与成功路径都返回 nil，
+	//     调用方拿不到「本次新增了哪些文章」；
+	//   - outbox 把「文章入库」与「发信」解耦：发信失败绝不影响文章入库，
+	//     采集器重启也不丢事件（事件在库里）。
+	//
+	// 事务边界：文章行与 outbox 行一起提交 ——
+	// 要么都成功（文章入库 + 事件待投递），要么都回滚。
+	// 唯一键 uk_article_event(article_id, event_type) 保证同一篇文章只入队一次。
+	if err := db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(&article).Error; err != nil {
+			return err
+		}
+		// 只给「已发布」的文章写事件。采集器入库即 status=1（上面刚设的），
+		// 但保留这层判断：万一将来有别的路径以 status=0 入库，
+		// 不该给未发布的文章发推送。
+		if article.Status != 1 {
+			return nil
+		}
+		event := &models.ArticlePublishEvent{
+			ArticleID: int64(article.ID),
+			EventType: models.PushChannelNewContent,
+			Status:    models.PublishEventStatusPending,
+		}
+		// DoNothing：撞上唯一键说明事件已存在（重复入库），忽略即可
+		return tx.Clauses(clause.OnConflict{DoNothing: true}).Create(event).Error
+	}); err != nil {
+		// 标题撞唯一键（uk_title）：同标题的连载文章已经入库过，
+		// 后续每一期都会被挡掉 —— 这是正常跳过，不是采集故障。
+		// 按信息级记录，别让采集器每天刷几千条 Error 1062，
+		// 也别让一次「跳过」看起来像采集故障。
+		if isDuplicateTitleKeyError(err) {
+			logx.Infof("文章标题重复（唯一键 uk_title 冲突），跳过入库: %s", article.Title)
+			return nil
+		}
 		// 并发场景下的兜底：唯一键冲突说明同一原文链接已被别的协程插入，静默跳过
 		if isDuplicateURLKeyError(err) {
 			logx.Infof("文章已存在（唯一键冲突），跳过入库: %s", article.OriginalURL)

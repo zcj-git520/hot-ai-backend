@@ -14,6 +14,9 @@ import (
 // ArticleURLUniqueKey articles 表上 original_url 的唯一索引名（见 migrations/022_dedupe_articles.sql）
 const ArticleURLUniqueKey = "uk_article_original_url"
 
+// ArticleTitleUniqueKey articles 表上 title 的唯一索引名（见 migrations/001_create_tables.sql:85）
+const ArticleTitleUniqueKey = "uk_title"
+
 // articleExistsByURL 判断该原文链接的文章是否已经入库。
 //
 // 背景：抓取器每轮都会重新拉取 Miniflux feed 的最新条目——已读条目同样会被再次返回
@@ -122,4 +125,26 @@ func isDuplicateURLKeyError(err error) bool {
 		return false
 	}
 	return strings.Contains(err.Error(), ArticleURLUniqueKey)
+}
+
+// isDuplicateTitleKeyError 判断唯一键冲突是否发生在 title 上（uk_title）。
+//
+// 为什么单独处理（而不是当成真实错误）：
+//
+//	articles 表上 title 有唯一键（migrations/001_create_tables.sql:85）。
+//	采集器每轮都会重新拉到「固定标题的连载文章」
+//	（比如少数派每周固定的「本周看什么 | 最近值得一看的 10 部作品」），
+//	第一期入库之后，后续每一期都会被这个唯一键挡掉。
+//	这属于正常跳过，不是采集故障 —— 但之前它走的是
+//	logx.Errorf("创建文章失败: ...") → 每天刷几千条 Error 1062，
+//	看起来像采集器坏了，还把调用方的「本轮失败数」也带偏了。
+//
+//	所以：撞 uk_title 按信息级「跳过」记录，不当成错误。
+//	注意：这里不改 uk_title 本身（改唯一键是 schema 级变更，会改变入库语义，
+//	牵连去重与已有数据 —— 不该在推送上线前引入）。
+func isDuplicateTitleKeyError(err error) bool {
+	if !isDuplicateEntryError(err) {
+		return false
+	}
+	return strings.Contains(err.Error(), ArticleTitleUniqueKey)
 }

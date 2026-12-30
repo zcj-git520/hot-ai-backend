@@ -40,6 +40,26 @@ type GatewayConf struct {
 		FromName   string `json:",default=Hot AI"`
 		FromEmail  string `json:",optional"`
 	}
+	// 推送配置（站内通知 + 退订）
+	Push struct {
+		// Enabled 推送功能总开关。关掉即停止投递，但保留代码与数据。
+		Enabled bool `json:",default=true"`
+		// BaseURL 对外可访问的站点根地址（退订链接用）
+		BaseURL string `json:",default=http://1.15.230.107"`
+		// SiteName 站点名（留空时在代码里兜底成 "Hot AI" ——
+		// struct tag 里写 default=Hot AI 会带空格，go vet 的 structtag 检查会报警告）
+		SiteName string `json:",optional"`
+		// SupportEmail 发件人 / 联系邮箱
+		SupportEmail string `json:",optional"`
+		// UnsubscribeSecret 退订 token 的签名密钥（必填）
+		UnsubscribeSecret string `json:",optional"`
+		// MaxArticlesPerEmail 单封邮件最多几篇
+		MaxArticlesPerEmail int `json:",default=10"`
+		// TestRecipient 测试收件人重定向（空 = 不重定向）。
+		// 网关本身不发推送邮件；这里只是为了和 push-worker / weekly-digest
+		// 三处配置口径一致（运维写同一个值）。
+		TestRecipient string `json:",optional"`
+	}
 }
 
 func main() {
@@ -115,6 +135,20 @@ func main() {
 	toolRepo := repository.NewToolRepository(toolDB)
 	toolService := service.NewToolService(toolRepo)
 
+	// 初始化推送模块（站内通知 + 退订）
+	//
+	// 发信本身不在网关里跑 —— 那是 cmd/push-worker 的活。
+	// 网关只提供两件事：
+	//   1) 站内通知的读写接口（前端铃铛 / 通知列表页）
+	//   2) 退订端点（邮件里的链接落地处，免登录）
+	pushRepo := repository.NewPushRepository()
+	notificationRepo := repository.NewNotificationRepository()
+	notificationService := service.NewNotificationService(notificationRepo)
+	unsubscribeService := service.NewUnsubscribeService(pushRepo, userRepo, c.Push.UnsubscribeSecret)
+
+	// 「关掉某个邮件开关 → 写退订记录」的联动需要退订仓储
+	userService.SetPushRepository(pushRepo)
+
 	// 配置邮件服务
 	if c.Mail.SMTPServer != "" {
 		authService.SetSMTPConfig(&mailutil.SMTPConfig{
@@ -130,7 +164,7 @@ func main() {
 	}
 
 	// 注册业务路由
-	registerRoutes(server, authMiddleware, authService, userService, favoriteService, learningPathService, articleService, professionService, toolService)
+	registerRoutes(server, authMiddleware, authService, userService, favoriteService, learningPathService, articleService, professionService, toolService, notificationService, unsubscribeService)
 
 	fmt.Printf("Starting gateway at %s:%d...\n", c.Host, c.Port)
 
@@ -138,7 +172,7 @@ func main() {
 }
 
 // registerRoutes 注册所有业务路由
-func registerRoutes(server *rest.Server, authMiddleware *middleware.AuthMiddleware, authService *service.AuthService, userService *service.UserService, favoriteService *service.FavoriteService, learningPathService *service.LearningPathService, articleService *service.ArticleService, professionService *service.ProfessionService, toolService *service.ToolService) {
+func registerRoutes(server *rest.Server, authMiddleware *middleware.AuthMiddleware, authService *service.AuthService, userService *service.UserService, favoriteService *service.FavoriteService, learningPathService *service.LearningPathService, articleService *service.ArticleService, professionService *service.ProfessionService, toolService *service.ToolService, notificationService *service.NotificationService, unsubscribeService *service.UnsubscribeService) {
 	// 创建处理器并注入依赖
 	authHandler := handler.NewAuthHandler()
 	authHandler.SetAuthService(authService)
@@ -148,6 +182,12 @@ func registerRoutes(server *rest.Server, authMiddleware *middleware.AuthMiddlewa
 
 	// 创建首页处理器
 	homeHandler := handler.NewHomeHandler(articleService, professionService, learningPathService, userService, toolService)
+
+	// 创建站内通知处理器
+	notificationHandler := handler.NewNotificationHandler(notificationService)
+
+	// 创建退订处理器（免登录）
+	unsubscribeHandler := handler.NewUnsubscribeHandler(unsubscribeService)
 
 	// ===== 认证路由 (公开) =====
 	server.AddRoute(rest.Route{
@@ -238,6 +278,54 @@ func registerRoutes(server *rest.Server, authMiddleware *middleware.AuthMiddlewa
 		Method:  http.MethodDelete,
 		Path:    "/api/user/favorites/:id",
 		Handler: authMiddleware.Handle(userHandler.DeleteFavorite),
+	})
+
+	// ===== 退订路由 (免登录) =====
+	// token 自证身份，所以不需要登录态 —— 用户点邮件里的链接直接落地生效。
+	//
+	// GET  → HTML 确认页（浏览器点链接）
+	// POST → 200 JSON（RFC 8058 一键退订，邮件客户端用）
+	//
+	// ⚠️ 复用已有的 /api/user/ nginx location，不需要改 nginx。
+	server.AddRoute(rest.Route{
+		Method:  http.MethodGet,
+		Path:    "/api/user/unsubscribe",
+		Handler: unsubscribeHandler.Unsubscribe,
+	})
+
+	server.AddRoute(rest.Route{
+		Method:  http.MethodPost,
+		Path:    "/api/user/unsubscribe",
+		Handler: unsubscribeHandler.UnsubscribeOneClick,
+	})
+
+	// ===== 站内通知路由 (需要认证) =====
+	//
+	// ⚠️ nginx 硬约束：生产 nginx 是精确匹配 location 列表，
+	// 新前缀 /api/notifications 必须同步加 location（不带尾斜杠），
+	// 否则会落到前端兜底路由。见交付说明。
+	server.AddRoute(rest.Route{
+		Method:  http.MethodGet,
+		Path:    "/api/notifications",
+		Handler: authMiddleware.Handle(notificationHandler.GetNotifications),
+	})
+
+	server.AddRoute(rest.Route{
+		Method:  http.MethodGet,
+		Path:    "/api/notifications/unread-count",
+		Handler: authMiddleware.Handle(notificationHandler.GetUnreadCount),
+	})
+
+	server.AddRoute(rest.Route{
+		Method:  http.MethodPost,
+		Path:    "/api/notifications/:id/read",
+		Handler: authMiddleware.Handle(notificationHandler.MarkNotificationRead),
+	})
+
+	server.AddRoute(rest.Route{
+		Method:  http.MethodPost,
+		Path:    "/api/notifications/read-all",
+		Handler: authMiddleware.Handle(notificationHandler.MarkAllNotificationsRead),
 	})
 
 	// ===== 首页路由 (公开) =====

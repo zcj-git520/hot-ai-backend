@@ -210,8 +210,14 @@ func TestProcessAndStoreArticleInsertsNewArticle(t *testing.T) {
 	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO `sources`")).
 		WillReturnResult(sqlmock.NewResult(7, 1))
 
+	// 文章行 + 发布事件 outbox 行在同一个事务里提交
+	// （发信失败绝不影响文章入库）
+	mock.ExpectBegin()
 	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO `articles`")+".*"+regexp.QuoteMeta("`content_fingerprint`")).
 		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO `article_publish_events`")).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectCommit()
 
 	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO `article_stats`")).
 		WillReturnResult(sqlmock.NewResult(1, 1))

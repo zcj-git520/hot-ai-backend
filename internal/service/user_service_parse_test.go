@@ -125,12 +125,47 @@ func TestUserPreferencesRequestFullBody(t *testing.T) {
 		t.Errorf("数组字段不对: %#v %#v %#v",
 			got.InterestedCategories, got.FollowedProfessions, got.SkillKeywords)
 	}
-	if got.EmailNotifications == nil || !got.EmailNotifications.SystemUpdate ||
-		got.EmailNotifications.NewContent || !got.EmailNotifications.WeeklyDigest {
-		t.Errorf("email_notifications 不对: %#v", got.EmailNotifications)
+	if got.EmailNotifications == nil {
+		t.Fatalf("email_notifications 不应为 nil")
+	}
+	// 开关用 *bool（nil = 本次不修改），所以这里要按指针取值
+	if got.EmailNotifications.SystemUpdate == nil || !*got.EmailNotifications.SystemUpdate {
+		t.Errorf("system_update 不对: %v", got.EmailNotifications.SystemUpdate)
+	}
+	if got.EmailNotifications.NewContent == nil || *got.EmailNotifications.NewContent {
+		t.Errorf("new_content 不对: %v", got.EmailNotifications.NewContent)
+	}
+	if got.EmailNotifications.WeeklyDigest == nil || !*got.EmailNotifications.WeeklyDigest {
+		t.Errorf("weekly_digest 不对: %v", got.EmailNotifications.WeeklyDigest)
 	}
 	if got.Theme != "light" || got.Language != "zh" {
 		t.Errorf("theme/language 不对: %q / %q", got.Theme, got.Language)
+	}
+}
+
+// 只提交 email_notifications 里的一个开关时，另外两个必须保持 nil
+// （= 本次不修改）。这是「逐字段合并」的前提 ——
+// 如果另外两个被填成 false，用户的订阅状态会被静默改掉。
+func TestUserPreferencesRequestPartialEmailNotifications(t *testing.T) {
+	req := httptest.NewRequest(http.MethodPut, "/api/user/preferences",
+		strings.NewReader(`{"email_notifications":{"new_content":true}}`))
+	req.Header.Set("Content-Type", "application/json")
+
+	var got UserPreferencesRequest
+	if err := httpx.Parse(req, &got); err != nil {
+		t.Fatalf("解析失败: %v", err)
+	}
+	if got.EmailNotifications == nil {
+		t.Fatalf("email_notifications 不应为 nil")
+	}
+	if got.EmailNotifications.NewContent == nil || !*got.EmailNotifications.NewContent {
+		t.Errorf("new_content 不对: %v", got.EmailNotifications.NewContent)
+	}
+	if got.EmailNotifications.SystemUpdate != nil {
+		t.Errorf("缺席的 system_update 应当是 nil（=不修改），实际: %v", *got.EmailNotifications.SystemUpdate)
+	}
+	if got.EmailNotifications.WeeklyDigest != nil {
+		t.Errorf("缺席的 weekly_digest 应当是 nil（=不修改），实际: %v", *got.EmailNotifications.WeeklyDigest)
 	}
 }
 

@@ -1,0 +1,120 @@
+package service
+
+import (
+	"context"
+	"testing"
+
+	"hot-ai-backend/internal/models"
+)
+
+// stubUnsubscribeStore 是退订名单的内存实现（替掉数据库）。
+type stubUnsubscribeStore struct {
+	added   []string // 记录写入过的 scope
+	removed []string
+}
+
+func (s *stubUnsubscribeStore) AddUnsubscribe(ctx context.Context, userID, email, scope, tokenHash, source string) error {
+	s.added = append(s.added, scope)
+	return nil
+}
+
+func (s *stubUnsubscribeStore) RemoveUnsubscribe(ctx context.Context, userID, scope string) error {
+	s.removed = append(s.removed, scope)
+	return nil
+}
+
+func (s *stubUnsubscribeStore) IsUnsubscribed(ctx context.Context, userID, scope string) (bool, error) {
+	return false, nil
+}
+
+func contains(list []string, want string) bool {
+	for _, v := range list {
+		if v == want {
+			return true
+		}
+	}
+	return false
+}
+
+// 逐字段合并：只提交 new_content 时，另外两个开关不能被静默覆盖成 false。
+func TestUpdateUserPreferencesMergesEmailNotifications(t *testing.T) {
+	repo := &stubUserRepo{stored: &models.User{
+		ID: "u1",
+		Preferences: models.UserPreferences{
+			EmailNotifications: models.EmailNotificationSettings{
+				SystemUpdate: true,
+				NewContent:   true,
+				WeeklyDigest: true,
+			},
+		},
+	}}
+	svc := NewUserService(repo, nil)
+	store := &stubUnsubscribeStore{}
+	svc.SetPushRepository(store)
+
+	off := false
+	req := &UserPreferencesRequest{
+		EmailNotifications: &EmailNotificationUpdate{NewContent: &off},
+	}
+	if err := svc.UpdateUserPreferences(context.Background(), "u1", req); err != nil {
+		t.Fatalf("更新偏好失败: %v", err)
+	}
+
+	got := repo.stored.Preferences.EmailNotifications
+	if got.NewContent {
+		t.Error("new_content 应当被关掉")
+	}
+	if !got.SystemUpdate {
+		t.Error("没提交 system_update，不该被改掉")
+	}
+	if !got.WeeklyDigest {
+		t.Error("没提交 weekly_digest，不该被改掉")
+	}
+
+	// 关掉开关 → 联动写退订记录
+	if !contains(store.added, models.UnsubscribeScopeNewContent) {
+		t.Errorf("应当写 new_content 的退订记录，实际: %v", store.added)
+	}
+	if contains(store.added, models.UnsubscribeScopeWeeklyDigest) {
+		t.Errorf("不该动 weekly_digest 的退订记录，实际: %v", store.added)
+	}
+}
+
+// 打开开关 → 删掉对应的退订记录（重新订阅）。
+func TestUpdateUserPreferencesResubscribeRemovesUnsubscribe(t *testing.T) {
+	repo := &stubUserRepo{stored: &models.User{ID: "u1"}}
+	svc := NewUserService(repo, nil)
+	store := &stubUnsubscribeStore{}
+	svc.SetPushRepository(store)
+
+	on := true
+	req := &UserPreferencesRequest{
+		EmailNotifications: &EmailNotificationUpdate{NewContent: &on},
+	}
+	if err := svc.UpdateUserPreferences(context.Background(), "u1", req); err != nil {
+		t.Fatalf("更新偏好失败: %v", err)
+	}
+	if !contains(store.removed, models.UnsubscribeScopeNewContent) {
+		t.Errorf("应当删掉 new_content 的退订记录，实际: %v", store.removed)
+	}
+	if len(store.added) != 0 {
+		t.Errorf("打开开关不该写退订记录，实际: %v", store.added)
+	}
+}
+
+// 没注入退订仓储时，偏好本身照常保存（退订联动不能成为保存偏好的前置条件）。
+func TestUpdateUserPreferencesWorksWithoutUnsubscribeStore(t *testing.T) {
+	repo := &stubUserRepo{stored: &models.User{ID: "u1"}}
+	svc := NewUserService(repo, nil)
+
+	off := false
+	req := &UserPreferencesRequest{
+		EmailNotifications: &EmailNotificationUpdate{NewContent: &off},
+	}
+	if err := svc.UpdateUserPreferences(context.Background(), "u1", req); err != nil {
+		t.Fatalf("更新偏好失败: %v", err)
+	}
+	if repo.stored.Preferences.EmailNotifications.NewContent {
+		t.Error("new_content 应当被关掉")
+	}
+}

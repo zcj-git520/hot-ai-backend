@@ -43,3 +43,25 @@ Mail:
   Password: phcdaaqhizdpbcef           # 邮箱授权码或应用专用密码
   FromName: Hot AI                     # 发件人名称
   FromEmail: hot-ai@qq.com             # 发件人邮箱（必须与 Username 一致）
+
+# 推送配置（站内通知 + 退订）
+Push:
+  # 功能总开关：关掉即停止投递，但保留代码与数据
+  Enabled: true
+  # 对外可访问的站点根地址（退订链接用）
+  # ⚠️ 域名与 HTTPS 到位后只改这一处
+  BaseURL: http://1.15.230.107
+  # 站点名
+  SiteName: Hot AI
+  # 发件人 / 联系邮箱
+  SupportEmail: hot-ai@qq.com
+  # 退订 token 的签名密钥 —— 必须与 push-worker / weekly-digest 配置里的
+  # Push.UnsubscribeSecret 一致，否则网关验不过 worker 签发的退订链接
+  UnsubscribeSecret: change-me-to-a-long-random-string
+  # 单封邮件最多几篇文章
+  MaxArticlesPerEmail: 10
+  # 测试收件人重定向：非空时所有推送邮件的收件地址（To:）都用它，
+  # 投递记录仍然按 user_id 归属。留空 = 不重定向（行为完全不变）。
+  # ⚠️ 三处配置（网关 auth.yaml / push-worker.yaml / weekly-digest.yaml）写同一个值
+  # （网关本身不发推送邮件，这里只是为了三处配置口径一致）
+  TestRecipient: ""

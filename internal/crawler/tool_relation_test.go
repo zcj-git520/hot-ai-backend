@@ -355,9 +355,16 @@ func expectArticlePublishSQL(t *testing.T, mock sqlmock.Sqlmock, url string) {
 		WillReturnRows(sqlmock.NewRows([]string{"id"}))
 	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO `sources`")).
 		WillReturnResult(sqlmock.NewResult(7, 1))
-	// 10. 文章入库
+	// 10. 文章入库 + 发布事件 outbox（同一个事务）
+	//
+	// 文章行与 article_publish_events 行必须一起提交 ——
+	// 要么都成功，要么都回滚，发信失败绝不影响文章入库。
+	mock.ExpectBegin()
 	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO `articles`")).
 		WillReturnResult(sqlmock.NewResult(101, 1))
+	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO `article_publish_events`")).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectCommit()
 	// 11. 文章统计
 	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO `article_stats`")).
 		WillReturnResult(sqlmock.NewResult(1, 1))

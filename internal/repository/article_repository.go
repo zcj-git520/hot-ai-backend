@@ -1,6 +1,9 @@
 package repository
 
 import (
+	"context"
+	"time"
+
 	"hot-ai-backend/internal/database"
 	"hot-ai-backend/internal/models"
 )
@@ -89,6 +92,42 @@ func (r *ArticleRepository) GetByID(id uint) (*models.Article, error) {
 	r.fillArticleData(&article)
 
 	return &article, nil
+}
+
+// GetCreatedBetween 获取「入库时间」落在 [start, end) 区间内的已发布文章。
+//
+// 为什么用 created_at 而不是 published_at：
+//   - published_at 是**原文的发布时间**（采集器拿到什么就存什么，
+//     见 internal/crawler/processor.go 的 PublishedAt 赋值处）。
+//   - created_at 是**入库时间**，即「这篇文章什么时候进了我们的库」。
+//   周报要的是「上周新增了哪些文章」——用 published_at 会出现两个错：
+//     一篇上周的老文章本周被抓进来会被漏掉（入库在窗口内但原文时间是上周）；
+//     一篇本周入库但原文标了上周时间的文章会在相邻两期重复出现。
+//   所以窗口一律按 created_at 算，published_at 只用于展示。
+//
+// 只返回 status=1（已发布）的文章。
+func (r *ArticleRepository) GetCreatedBetween(ctx context.Context, start, end time.Time, limit int) ([]models.Article, error) {
+	var articles []models.Article
+
+	query := database.GetDB().WithContext(ctx).
+		Model(&models.Article{}).
+		Where("status = ?", 1).
+		Where("created_at >= ? AND created_at < ?", start, end).
+		Order("created_at DESC")
+
+	if limit > 0 {
+		query = query.Limit(limit)
+	}
+
+	err := query.Find(&articles).Error
+	if err != nil {
+		return nil, err
+	}
+
+	for i := range articles {
+		r.fillArticleData(&articles[i])
+	}
+	return articles, nil
 }
 
 // GetCategories 获取所有启用的文章分类

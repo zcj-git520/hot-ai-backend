@@ -1,0 +1,41 @@
+Name: weekly-digest
+
+# 数据库配置（与网关 / 采集器同一个库）
+DataSource:
+  MySQL:
+    DSN: root:shds@Admin123@tcp(192.168.50.109:13306)/hot_ai?charset=utf8mb4&parseTime=true&loc=Local
+
+# SMTP 配置（与网关 Mail 段同构）
+Mail:
+  SMTPServer: smtp.qq.com
+  SMTPPort: 587
+  Username: hot-ai@qq.com
+  Password: phcdaaqhizdpbcef
+  FromName: Hot AI
+  FromEmail: hot-ai@qq.com
+
+# 推送配置
+Push:
+  # 功能总开关：关掉即停止投递，但保留代码与数据
+  Enabled: true
+  # 邮件抬头显示的站点名
+  SiteName: Hot AI
+  # 对外可访问的站点根地址（拼文章链接与退订链接的绝对 URL）
+  # ⚠️ 域名与 HTTPS 到位后只改这一处
+  BaseURL: http://1.15.230.107
+  # 发件人 / 联系邮箱
+  SupportEmail: hot-ai@qq.com
+  # 退订 token 的签名密钥 —— 必须与网关 auth.yaml 里的 Push.UnsubscribeSecret 一致
+  UnsubscribeSecret: change-me-to-a-long-random-string
+  # 单期最多几篇文章
+  MaxArticlesPerEmail: 10
+  # 测试收件人重定向：非空时所有推送邮件的收件地址（To:）都用它，
+  # 投递记录仍然按 user_id 归属。留空 = 不重定向（行为完全不变）。
+  # ⚠️ 三处配置（网关 auth.yaml / push-worker.yaml / weekly-digest.yaml）写同一个值
+  TestRecipient: ""
+
+# 日志配置
+Log:
+  Mode: console
+  Level: info
+  Encoding: plain

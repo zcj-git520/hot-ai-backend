@@ -130,6 +130,11 @@ func (s *AuthService) Register(ctx context.Context, req *RegisterRequest, verifi
 	}
 
 	// 创建用户
+	//
+	// 邮件通知开关默认全部关闭（opt-in，不是 opt-out）：
+	// 《互联网电子邮件服务管理办法》第十三条要求「未经接收者明确同意」
+	// 不得发送邮件 —— 默认全开等于把「注册」当成了「明确同意」，
+	// 方向是反的。用户要在设置里显式打开才收。
 	user := &models.User{
 		ID:           uuid.New().String(),
 		Email:        req.Email,
@@ -138,9 +143,9 @@ func (s *AuthService) Register(ctx context.Context, req *RegisterRequest, verifi
 		Status:       models.UserStatusActive,
 		Preferences: models.UserPreferences{
 			EmailNotifications: models.EmailNotificationSettings{
-				SystemUpdate: true,
-				NewContent:   true,
-				WeeklyDigest: true,
+				SystemUpdate: false,
+				NewContent:   false,
+				WeeklyDigest: false,
 			},
 			Theme:    "light",
 			Language: "zh-CN",

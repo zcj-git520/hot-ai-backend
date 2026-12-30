@@ -20,6 +20,9 @@ import (
 type UserService struct {
 	userRepo     repository.UserRepository
 	favoriteRepo repository.FavoriteRepository
+	// pushRepo 退订名单仓储。可为 nil —— 没注入时不做退订联动，
+	// 偏好本身照常保存（退订联动是合规增强，不是偏好保存的前置条件）。
+	pushRepo UnsubscribeStore
 }
 
 // NewUserService 创建用户服务实例
@@ -28,6 +31,20 @@ func NewUserService(userRepo repository.UserRepository, favoriteRepo repository.
 		userRepo:     userRepo,
 		favoriteRepo: favoriteRepo,
 	}
+}
+
+// SetPushRepository 注入退订名单仓储（用于「关掉开关 → 写退订记录」的联动）。
+//
+// 用 setter 而不是改构造函数签名：UserService 在 admin-svc 与 auth-sec
+// 两处被构造，改签名要动两个 main；而退订联动只在网关这一侧需要。
+func (s *UserService) SetPushRepository(pushRepo UnsubscribeStore) {
+	// 防呆：传进来一个 nil（或 typed nil）时不要把它塞进接口里 ——
+	// 接口里装着 typed-nil，s.pushRepo != nil 依然为 true，后面调用会 panic。
+	if isNilUnsubscribeStore(pushRepo) {
+		s.pushRepo = nil
+		return
+	}
+	s.pushRepo = pushRepo
 }
 
 // UserProfileRequest 用户资料请求
@@ -43,29 +60,50 @@ type UserProfileRequest struct {
 // UserPreferencesRequest 偏好设置请求
 // 同样是「部分更新」语义，所有字段都必须标 optional，否则前端只发改的字段会被拒。
 type UserPreferencesRequest struct {
-	InterestedCategories []string                      `json:"interested_categories,omitempty,optional"`
-	FollowedProfessions  []string                      `json:"followed_professions,omitempty,optional"`
+	InterestedCategories []string `json:"interested_categories,omitempty,optional"`
+	FollowedProfessions  []string `json:"followed_professions,omitempty,optional"`
 	// PrimaryProfession 主职业（单选）
 	PrimaryProfession string `json:"primary_profession,omitempty,optional"`
 	// SkillKeywords 技能关键词
 	SkillKeywords []string `json:"skill_keywords,omitempty,optional"`
-	EmailNotifications   *models.EmailNotificationSettings `json:"email_notifications,omitempty,optional"`
-	Theme                string                        `json:"theme,omitempty,optional"`
-	Language             string                        `json:"language,omitempty,optional"`
+	// EmailNotifications 邮件通知开关（逐字段合并，见 EmailNotificationUpdate）
+	EmailNotifications *EmailNotificationUpdate `json:"email_notifications,omitempty,optional"`
+	Theme              string                   `json:"theme,omitempty,optional"`
+	Language           string                   `json:"language,omitempty,optional"`
+}
+
+// EmailNotificationUpdate 邮件通知开关的部分更新。
+//
+// 为什么用 *bool 而不是 bool：
+//
+//	EmailNotificationSettings 里是三个裸 bool，「没传这个字段」和「显式传 false」
+//	在裸 bool 里区分不了 —— 整体赋值时，前端只提交 new_content，
+//	另外两个开关会被静默覆盖成 false。
+//	改成指针后：nil = 本次不改，非 nil = 显式改成该值。
+//
+// 这也让「关掉某个开关 → 联动写退订记录」有了准确依据：
+// 只有用户显式把某个开关置成 false，才写对应的退订记录。
+type EmailNotificationUpdate struct {
+	// SystemUpdate 系统更新通知
+	SystemUpdate *bool `json:"system_update,omitempty,optional"`
+	// NewContent 新内容推送
+	NewContent *bool `json:"new_content,omitempty,optional"`
+	// WeeklyDigest 每周汇总
+	WeeklyDigest *bool `json:"weekly_digest,omitempty,optional"`
 }
 
 // UserDetailResponse 用户详情响应
 type UserDetailResponse struct {
-	ID            string                  `json:"id"`
-	Email         string                  `json:"email"`
-	Nickname      string                  `json:"nickname"`
-	Avatar        string                  `json:"avatar,omitempty"`
-	Bio           string                  `json:"bio,omitempty"`
-	Status        models.UserStatus       `json:"status"`
-	EmailVerified bool                    `json:"email_verified"`
-	Preferences   models.UserPreferences  `json:"preferences"`
-	CreatedAt     string                  `json:"created_at"`
-	UpdatedAt     string                  `json:"updated_at"`
+	ID            string                 `json:"id"`
+	Email         string                 `json:"email"`
+	Nickname      string                 `json:"nickname"`
+	Avatar        string                 `json:"avatar,omitempty"`
+	Bio           string                 `json:"bio,omitempty"`
+	Status        models.UserStatus      `json:"status"`
+	EmailVerified bool                   `json:"email_verified"`
+	Preferences   models.UserPreferences `json:"preferences"`
+	CreatedAt     string                 `json:"created_at"`
+	UpdatedAt     string                 `json:"updated_at"`
 }
 
 // ChangePasswordRequest 修改密码请求
@@ -146,7 +184,18 @@ func (s *UserService) UpdateUserPreferences(ctx context.Context, userID string, 
 		user.Preferences.SkillKeywords = req.SkillKeywords
 	}
 	if req.EmailNotifications != nil {
-		user.Preferences.EmailNotifications = *req.EmailNotifications
+		// 逐字段合并：只有用户显式传了的字段才改。
+		// 之前是整体赋值（user.Preferences.EmailNotifications = *req.EmailNotifications），
+		// 前端只提交一个开关会把另外两个静默覆盖成 false。
+		if req.EmailNotifications.SystemUpdate != nil {
+			user.Preferences.EmailNotifications.SystemUpdate = *req.EmailNotifications.SystemUpdate
+		}
+		if req.EmailNotifications.NewContent != nil {
+			user.Preferences.EmailNotifications.NewContent = *req.EmailNotifications.NewContent
+		}
+		if req.EmailNotifications.WeeklyDigest != nil {
+			user.Preferences.EmailNotifications.WeeklyDigest = *req.EmailNotifications.WeeklyDigest
+		}
 	}
 	if req.Theme != "" {
 		user.Preferences.Theme = req.Theme
@@ -155,7 +204,63 @@ func (s *UserService) UpdateUserPreferences(ctx context.Context, userID string, 
 		user.Preferences.Language = req.Language
 	}
 
-	return s.userRepo.Update(ctx, user)
+	if err := s.userRepo.Update(ctx, user); err != nil {
+		return err
+	}
+
+	// 退订联动：用户显式关掉某个开关 → 写一条退订记录（合规事实，带时间戳与来源）；
+	// 显式打开 → 删掉对应 scope 的退订记录（重新订阅）。
+	//
+	// 「以 email_unsubscribes 为准」：发送前查这张表，而不是只看 preferences。
+	// 这样「退订后立即不再收」是硬保证，不会因为 preferences 与退订表不同步而漏发。
+	//
+	// 注意只在用户**显式**传了该字段时才动退订表 ——
+	// 没传的字段不代表用户想退订。
+	if req.EmailNotifications != nil && s.pushRepo != nil {
+		if err := s.syncUnsubscribeRecords(ctx, user, req.EmailNotifications); err != nil {
+			// 联动失败不影响偏好本身已经保存的事实，只记日志
+			logx.Errorf("[user] 同步退订记录失败（user_id=%s）: %v", userID, err)
+		}
+	}
+
+	return nil
+}
+
+// syncUnsubscribeRecords 按用户显式提交的开关值同步退订名单。
+//
+// 语义：
+//   - 开关被显式置为 false → 写/更新该 scope 的退订记录（source=preference）
+//   - 开关被显式置为 true  → 删掉该 scope 的退订记录（重新订阅）
+//
+// 只处理邮件渠道对应的 scope：new_content / weekly_digest / system_update。
+func (s *UserService) syncUnsubscribeRecords(ctx context.Context, user *models.User, upd *EmailNotificationUpdate) error {
+	type scopeBinding struct {
+		value *bool
+		scope string
+	}
+	bindings := []scopeBinding{
+		{upd.NewContent, models.UnsubscribeScopeNewContent},
+		{upd.WeeklyDigest, models.UnsubscribeScopeWeeklyDigest},
+		{upd.SystemUpdate, models.UnsubscribeScopeSystemUpdate},
+	}
+
+	for _, b := range bindings {
+		if b.value == nil {
+			continue
+		}
+		if *b.value {
+			// 重新订阅：删掉退订记录（没有记录时是 no-op）
+			if err := s.pushRepo.RemoveUnsubscribe(ctx, user.ID, b.scope); err != nil {
+				return fmt.Errorf("remove unsubscribe %s: %w", b.scope, err)
+			}
+			continue
+		}
+		// 关掉：写退订记录（幂等 —— 同一用户同一 scope 只有一行）
+		if err := s.pushRepo.AddUnsubscribe(ctx, user.ID, user.Email, b.scope, "", "preference"); err != nil {
+			return fmt.Errorf("add unsubscribe %s: %w", b.scope, err)
+		}
+	}
+	return nil
 }
 
 // ChangePassword 修改密码
@@ -205,12 +310,12 @@ func NewFavoriteService(favoriteRepo repository.FavoriteRepository) *FavoriteSer
 // 其余三个字段按接口契约是可选的，但 go-zero 的 httpx.Parse 只认 optional 标记，
 // omitempty 不算数 —— 所以这里必须显式写 optional，否则只发必填字段的请求会被拒。
 type CreateFavoriteRequest struct {
-	Type          string `json:"type"`
-	TargetID      string `json:"target_id"`
-	TargetTitle   string `json:"target_title"`
-	TargetSummary string `json:"target_summary,omitempty,optional"`
+	Type          string   `json:"type"`
+	TargetID      string   `json:"target_id"`
+	TargetTitle   string   `json:"target_title"`
+	TargetSummary string   `json:"target_summary,omitempty,optional"`
 	Tags          []string `json:"tags,omitempty,optional"`
-	Note          string `json:"note,omitempty,optional"`
+	Note          string   `json:"note,omitempty,optional"`
 }
 
 // FavoriteItemResponse 收藏项响应
@@ -227,11 +332,11 @@ type FavoriteItemResponse struct {
 
 // FavoriteListResponse 收藏列表响应
 type FavoriteListResponse struct {
-	Items      []*FavoriteItemResponse `json:"items"`
-	Page       int64                   `json:"page"`
-	PageSize   int64                   `json:"page_size"`
-	Total      int64                   `json:"total"`
-	TotalPages int64                   `json:"total_pages"`
+	Items      []*FavoriteItemResponse   `json:"items"`
+	Page       int64                     `json:"page"`
+	PageSize   int64                     `json:"page_size"`
+	Total      int64                     `json:"total"`
+	TotalPages int64                     `json:"total_pages"`
 	Stats      *repository.FavoriteStats `json:"stats"`
 }
 
@@ -383,19 +488,19 @@ type UserResponse struct {
 	ID        string `json:"id"`
 	Username  string `json:"username"`
 	Email     string `json:"email"`
-	Role      string `json:"role"`      // "admin" | "user"
-	Status    string `json:"status"`    // "active" | "disabled"
+	Role      string `json:"role"`   // "admin" | "user"
+	Status    string `json:"status"` // "active" | "disabled"
 	CreatedAt string `json:"created_at"`
 	LastLogin string `json:"last_login,omitempty"`
 }
 
 // GetAdminLogsResponse 获取操作日志响应
 type GetAdminLogsResponse struct {
-	Logs      []AdminLogResponse `json:"logs"`
-	Total     int64              `json:"total"`
-	TotalPages int               `json:"total_pages"`
-	Page      int                `json:"page"`
-	PageSize  int                `json:"page_size"`
+	Logs       []AdminLogResponse `json:"logs"`
+	Total      int64              `json:"total"`
+	TotalPages int                `json:"total_pages"`
+	Page       int                `json:"page"`
+	PageSize   int                `json:"page_size"`
 }
 
 // AdminLogResponse 操作日志响应
@@ -626,11 +731,11 @@ func (s *UserService) GetAdminLogs(userIDStr string, page, pageSize int) (*GetAd
 	}
 
 	return &GetAdminLogsResponse{
-		Logs:      logResponses,
-		Total:     total,
+		Logs:       logResponses,
+		Total:      total,
 		TotalPages: totalPages,
-		Page:      page,
-		PageSize:  pageSize,
+		Page:       page,
+		PageSize:   pageSize,
 	}, nil
 }
 
