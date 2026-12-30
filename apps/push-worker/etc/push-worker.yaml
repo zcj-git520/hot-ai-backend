@@ -29,7 +29,13 @@ Push:
   # 否则网关验不过 worker 签发的退订链接
   UnsubscribeSecret: change-me-to-a-long-random-string
   # 单封邮件最多几篇文章（超出的进下一封）
+  # ⚠️ 仅在 NewContentEmailEnabled=true 时生效
   MaxArticlesPerEmail: 10
+  # 即时邮件通道开关：默认关闭 —— owner 2026-12-30 指示「每天最多发一封邮件，
+  # 前一天的即可，不能一直发」。邮件改由 cmd/daily-digest 每日汇总发送，
+  # push-worker 只负责写站内通知（站内通知行为不变）。
+  # 翻成 true 可回退到旧的即时推送行为。
+  NewContentEmailEnabled: false
   # 测试收件人重定向：非空时所有推送邮件的收件地址（To:）都用它，
   # 投递记录仍然按 user_id 归属。留空 = 不重定向（行为完全不变）。
   # ⚠️ 三处配置（网关 auth.yaml / push-worker.yaml / weekly-digest.yaml）写同一个值

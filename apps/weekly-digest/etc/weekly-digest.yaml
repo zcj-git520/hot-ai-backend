@@ -18,6 +18,10 @@ Mail:
 Push:
   # 功能总开关：关掉即停止投递，但保留代码与数据
   Enabled: true
+  # 周报投递开关：默认关闭 —— owner 2026-12-30 指示「每天最多发一封邮件」，
+  # 每日汇总（cmd/daily-digest）已覆盖周报的作用，周报不再发信。
+  # ⚠️ 运维还要停掉 systemd timer：aihot-weekly-digest.timer
+  WeeklyDigestEnabled: false
   # 邮件抬头显示的站点名
   SiteName: Hot AI
   # 对外可访问的站点根地址（拼文章链接与退订链接的绝对 URL）

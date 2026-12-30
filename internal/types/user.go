@@ -45,10 +45,12 @@ type UserPreferences struct {
 type EmailNotificationSettings struct {
 	// 系统更新通知
 	SystemUpdate bool `json:"system_update,optional"`
-	// 新内容推送
+	// 新内容推送（站内通知）
 	NewContent bool `json:"new_content,optional"`
-	// 周报
+	// 周报（已停用，保留字段兼容）
 	WeeklyDigest bool `json:"weekly_digest,optional"`
+	// 每日汇总邮件（每天最多一封，内容为前一天的文章）
+	DailyDigest bool `json:"daily_digest,optional"`
 }
 
 // UpdateUserProfileRequest 更新用户资料请求

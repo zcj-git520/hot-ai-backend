@@ -202,3 +202,27 @@ func TestCreateFavoriteRequestRequiredFieldsOnly(t *testing.T) {
 		t.Errorf("缺席的可选字段应当保持零值: %#v", got)
 	}
 }
+
+// daily_digest 也要能解析，且缺席时保持 nil（=不修改）。
+func TestUserPreferencesRequestParsesDailyDigest(t *testing.T) {
+	req := httptest.NewRequest(http.MethodPut, "/api/user/preferences",
+		strings.NewReader(`{"email_notifications":{"daily_digest":false}}`))
+	req.Header.Set("Content-Type", "application/json")
+
+	var got UserPreferencesRequest
+	if err := httpx.Parse(req, &got); err != nil {
+		t.Fatalf("解析失败: %v", err)
+	}
+	if got.EmailNotifications == nil {
+		t.Fatalf("email_notifications 不应为 nil")
+	}
+	if got.EmailNotifications.DailyDigest == nil {
+		t.Fatal("daily_digest 应当被解析出来")
+	}
+	if *got.EmailNotifications.DailyDigest {
+		t.Error("daily_digest 应当是 false")
+	}
+	if got.EmailNotifications.NewContent != nil || got.EmailNotifications.WeeklyDigest != nil {
+		t.Error("缺席的开关应当保持 nil（=不修改）")
+	}
+}

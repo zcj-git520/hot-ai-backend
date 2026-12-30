@@ -54,10 +54,43 @@ type UserPreferences struct {
 }
 
 // EmailNotificationSettings 邮件通知设置
+//
+// DailyDigest 用 *bool 而不是 bool —— 它要表达三态：
+//
+//	nil   = 用户从未设置过（存量用户：JSON 里根本没有 daily_digest 这个键）
+//	false = 用户显式关掉
+//	true  = 用户显式打开
+//
+// 为什么需要三态：daily_digest 是后加的开关，存量用户的 preferences 里
+// 没有它。如果直接用 bool，「缺失」和「false」分不开 —— 存量用户会被
+// 静默当成「已退订」。所以缺失时回退到 weekly_digest 的值
+// （见 DailyDigestEnabled），既不静默关掉存量用户，也不需要数据迁移。
+//
+// omitempty 保证「未设置」在写回时不落成 JSON null（JSON null 会被
+// JSON_EXTRACT 取成字符串 'null'，破坏 SQL 侧的缺失判定）。
 type EmailNotificationSettings struct {
 	SystemUpdate bool `json:"system_update"`
 	NewContent   bool `json:"new_content"`
 	WeeklyDigest bool `json:"weekly_digest"`
+	// DailyDigest 每日汇总邮件开关（nil = 未设置）
+	DailyDigest *bool `json:"daily_digest,omitempty"`
+}
+
+// DailyDigestEnabled 返回「每日汇总邮件」的实际生效值。
+//
+// 口径：daily_digest 显式设置过就用它；没设置过（nil）则回退到
+// weekly_digest 的值 —— 这样存量用户（只勾过 weekly_digest）不会被
+// 静默关掉每日汇总邮件。
+func (e EmailNotificationSettings) DailyDigestEnabled() bool {
+	if e.DailyDigest != nil {
+		return *e.DailyDigest
+	}
+	return e.WeeklyDigest
+}
+
+// SetDailyDigest 显式设置每日汇总开关（写入时与 weekly_digest 相互独立）。
+func (e *EmailNotificationSettings) SetDailyDigest(v bool) {
+	e.DailyDigest = &v
 }
 
 // Value 实现 driver.Valuer 接口

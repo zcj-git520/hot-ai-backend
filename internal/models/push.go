@@ -9,8 +9,14 @@ import (
 const (
 	// PushChannelNewContent 新文章推送（本期唯一启用的渠道）
 	PushChannelNewContent = "new_content"
-	// PushChannelWeeklyDigest 每周汇总（本期不实现，表结构先留）
+	// PushChannelWeeklyDigest 每周汇总（保留，但已停用 —— 每日汇总覆盖了它）
 	PushChannelWeeklyDigest = "weekly_digest"
+	// PushChannelDailyDigest 每日汇总（当前唯一的邮件通道）
+	//
+	// 口径：「每天最多一封，内容为前一天的文章」。
+	// 幂等键是 email_deliveries 的 uk_delivery(user_id, channel, period)，
+	// period 存内容日的日期字符串（如 2026-12-29）。
+	PushChannelDailyDigest = "daily_digest"
 )
 
 // 退订范围。
@@ -19,8 +25,10 @@ const (
 	UnsubscribeScopeAll = "all"
 	// UnsubscribeScopeNewContent 退订新文章推送
 	UnsubscribeScopeNewContent = "new_content"
-	// UnsubscribeScopeWeeklyDigest 退订周报
+	// UnsubscribeScopeWeeklyDigest 退订周报（保留，周报已停用）
 	UnsubscribeScopeWeeklyDigest = "weekly_digest"
+	// UnsubscribeScopeDailyDigest 退订每日汇总邮件
+	UnsubscribeScopeDailyDigest = "daily_digest"
 	// UnsubscribeScopeSystemUpdate 退订系统更新通知
 	UnsubscribeScopeSystemUpdate = "system_update"
 )

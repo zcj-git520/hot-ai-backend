@@ -90,6 +90,11 @@ type EmailNotificationUpdate struct {
 	NewContent *bool `json:"new_content,omitempty,optional"`
 	// WeeklyDigest 每周汇总
 	WeeklyDigest *bool `json:"weekly_digest,omitempty,optional"`
+	// DailyDigest 每日汇总邮件（每天最多一封，内容为前一天的文章）
+	//
+	// 与 WeeklyDigest 各自独立：显式提交才改，没提交就不动。
+	// 读侧的「缺失回退到 weekly_digest」在 models.EmailNotificationSettings 里实现。
+	DailyDigest *bool `json:"daily_digest,omitempty,optional"`
 }
 
 // UserDetailResponse 用户详情响应
@@ -112,6 +117,19 @@ type ChangePasswordRequest struct {
 	NewPassword string `json:"new_password"`
 }
 
+// effectivePreferences 把「daily_digest 缺失时回退到 weekly_digest」的规则
+// 落到返回值上 —— 前端拿到的就是实际生效值，不用自己再推导一遍。
+//
+// 注意：这只是响应里的投影，不会写回数据库（写回只发生在 UpdateUserPreferences）。
+// 所以存量用户的库里仍然是「daily_digest 缺失」，继续享受回退语义。
+func effectivePreferences(p models.UserPreferences) models.UserPreferences {
+	if p.EmailNotifications.DailyDigest == nil {
+		enabled := p.EmailNotifications.WeeklyDigest
+		p.EmailNotifications.DailyDigest = &enabled
+	}
+	return p
+}
+
 // GetUserProfile 获取用户资料
 func (s *UserService) GetUserProfile(ctx context.Context, userID string) (*UserDetailResponse, error) {
 	user, err := s.userRepo.GetByID(ctx, userID)
@@ -130,7 +148,7 @@ func (s *UserService) GetUserProfile(ctx context.Context, userID string) (*UserD
 		Bio:           user.Bio,
 		Status:        user.Status,
 		EmailVerified: user.EmailVerified,
-		Preferences:   user.Preferences,
+		Preferences:   effectivePreferences(user.Preferences),
 		CreatedAt:     user.CreatedAt.Format("2006-01-02T15:04:05Z"),
 		UpdatedAt:     user.UpdatedAt.Format("2006-01-02T15:04:05Z"),
 	}, nil
@@ -196,6 +214,11 @@ func (s *UserService) UpdateUserPreferences(ctx context.Context, userID string, 
 		if req.EmailNotifications.WeeklyDigest != nil {
 			user.Preferences.EmailNotifications.WeeklyDigest = *req.EmailNotifications.WeeklyDigest
 		}
+		if req.EmailNotifications.DailyDigest != nil {
+			// daily_digest 与 weekly_digest 各自独立：只有显式提交才写。
+			// 写进去之后它就是「显式设置」，不再随 weekly_digest 变化。
+			user.Preferences.EmailNotifications.SetDailyDigest(*req.EmailNotifications.DailyDigest)
+		}
 	}
 	if req.Theme != "" {
 		user.Preferences.Theme = req.Theme
@@ -232,7 +255,7 @@ func (s *UserService) UpdateUserPreferences(ctx context.Context, userID string, 
 //   - 开关被显式置为 false → 写/更新该 scope 的退订记录（source=preference）
 //   - 开关被显式置为 true  → 删掉该 scope 的退订记录（重新订阅）
 //
-// 只处理邮件渠道对应的 scope：new_content / weekly_digest / system_update。
+// 只处理邮件渠道对应的 scope：new_content / weekly_digest / daily_digest / system_update。
 func (s *UserService) syncUnsubscribeRecords(ctx context.Context, user *models.User, upd *EmailNotificationUpdate) error {
 	type scopeBinding struct {
 		value *bool
@@ -241,6 +264,7 @@ func (s *UserService) syncUnsubscribeRecords(ctx context.Context, user *models.U
 	bindings := []scopeBinding{
 		{upd.NewContent, models.UnsubscribeScopeNewContent},
 		{upd.WeeklyDigest, models.UnsubscribeScopeWeeklyDigest},
+		{upd.DailyDigest, models.UnsubscribeScopeDailyDigest},
 		{upd.SystemUpdate, models.UnsubscribeScopeSystemUpdate},
 	}
 

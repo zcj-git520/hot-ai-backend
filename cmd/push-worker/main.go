@@ -78,7 +78,13 @@ type WorkerConf struct {
 		// 非空时所有推送邮件都寄到这个地址，投递记录仍按 user_id 归属。
 		TestRecipient string `json:",optional"`
 		// MaxArticlesPerEmail 单封邮件最多几篇
+		// ⚠️ 仅在 NewContentEmailEnabled=true 时生效
 		MaxArticlesPerEmail int `json:",default=10"`
+		// NewContentEmailEnabled 即时邮件通道开关。
+		// 默认 false —— owner 2026-12-30 指示「每天最多发一封邮件，
+		// 前一天的即可，不能一直发」。邮件改由 cmd/daily-digest 每日汇总发送，
+		// push-worker 只负责写站内通知。翻成 true 可回退到旧行为。
+		NewContentEmailEnabled bool `json:",default=false"`
 		// SendConcurrency 并发发信数（单封 SMTP 往返 0.5~3 秒，串行会拖死 worker）
 		SendConcurrency int `json:",default=5"`
 		// MaxDeliveryFailures 同一用户连续投递失败多少次后不再自动重试
@@ -171,18 +177,19 @@ func main() {
 	notifRepo := repository.NewNotificationRepository()
 
 	pushService := service.NewPushService(pushRepo, userRepo, articleRepo, notifRepo, smtpConfig, &service.PushConfig{
-		Enabled:             c.Push.Enabled,
-		DryRun:              *dryRun,
-		SiteName:            c.Push.SiteName,
-		BaseURL:             c.Push.BaseURL,
-		SupportEmail:        c.Mail.FromEmail,
-		UnsubscribeSecret:   c.Push.UnsubscribeSecret,
-		TestRecipient:       c.Push.TestRecipient,
-		MaxArticlesPerEmail: c.Push.MaxArticlesPerEmail,
-		BatchInterval:       time.Duration(c.Push.PollIntervalSeconds) * time.Second,
-		SendConcurrency:     c.Push.SendConcurrency,
-		MaxDeliveryFailures: c.Push.MaxDeliveryFailures,
-		FailureWindow:       time.Duration(c.Push.FailureWindowHours) * time.Hour,
+		Enabled:                c.Push.Enabled,
+		DryRun:                 *dryRun,
+		SiteName:               c.Push.SiteName,
+		BaseURL:                c.Push.BaseURL,
+		SupportEmail:           c.Mail.FromEmail,
+		UnsubscribeSecret:      c.Push.UnsubscribeSecret,
+		TestRecipient:          c.Push.TestRecipient,
+		MaxArticlesPerEmail:    c.Push.MaxArticlesPerEmail,
+		NewContentEmailEnabled: c.Push.NewContentEmailEnabled,
+		BatchInterval:          time.Duration(c.Push.PollIntervalSeconds) * time.Second,
+		SendConcurrency:        c.Push.SendConcurrency,
+		MaxDeliveryFailures:    c.Push.MaxDeliveryFailures,
+		FailureWindow:          time.Duration(c.Push.FailureWindowHours) * time.Hour,
 	})
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -274,12 +281,15 @@ func runOnce(ctx context.Context, pushRepo *repository.PushRepository, pushServi
 	}
 
 	// 补发：把「超出每小时配额、当时发不出去」的篇目合并成一封汇总邮件。
-	// 这一步不能省 —— 否则那些篇目要一直等到下一篇新文章出现才会被带走，
-	// 用户会以为漏收了。
+	//
+	// ⚠️ 即时邮件通道已停用（Push.NewContentEmailEnabled 默认 false）——
+	// 邮件只走每日汇总（cmd/daily-digest）。
+	// 这里保留调用是为了回退时（开关翻成 true）行为不用改；
+	// 开关关着时 FlushOverflow 直接返回 0，不会发信。
 	if sent, err := pushService.FlushOverflow(ctx); err != nil {
-		logx.Errorf("补发汇总邮件失败: %v", err)
+		logx.Errorf("补发即时邮件失败: %v", err)
 	} else if sent > 0 {
-		logx.Infof("补发汇总邮件：%d 个用户", sent)
+		logx.Infof("补发即时邮件：%d 个用户", sent)
 	}
 }
 

@@ -130,6 +130,23 @@ func (r *ArticleRepository) GetCreatedBetween(ctx context.Context, start, end ti
 	return articles, nil
 }
 
+// CountCreatedBetween 数「入库时间」落在 [start, end) 区间内的已发布文章。
+//
+// 每日汇总用它算「另有 X 篇未列出」—— 单封邮件只列前 N 篇，
+// 但用户要知道昨天一共更新了多少篇。只数 status=1（已发布）的。
+func (r *ArticleRepository) CountCreatedBetween(ctx context.Context, start, end time.Time) (int64, error) {
+	var total int64
+	err := database.GetDB().WithContext(ctx).
+		Model(&models.Article{}).
+		Where("status = ?", 1).
+		Where("created_at >= ? AND created_at < ?", start, end).
+		Count(&total).Error
+	if err != nil {
+		return 0, err
+	}
+	return total, nil
+}
+
 // GetCategories 获取所有启用的文章分类
 func (r *ArticleRepository) GetCategories() ([]models.Category, error) {
 	var categories []models.Category

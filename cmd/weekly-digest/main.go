@@ -54,8 +54,14 @@ type DigestConf struct {
 	}
 	// Push 推送配置
 	Push struct {
-		Enabled  bool   `json:",default=true"`
-		SiteName string `json:",optional"`
+		Enabled bool `json:",default=true"`
+		// WeeklyDigestEnabled 周报投递开关。
+		//
+		// 默认 false —— owner 2026-12-30 指示「每天最多发一封邮件」，
+		// 每日汇总（cmd/daily-digest）已覆盖周报的作用，周报不再发信。
+		// 代码与表都保留（回退用），运维同时要停掉 aihot-weekly-digest.timer。
+		WeeklyDigestEnabled bool   `json:",default=false"`
+		SiteName            string `json:",optional"`
 		// BaseURL 对外可访问的站点根地址
 		BaseURL string `json:",default=http://1.15.230.107"`
 		// SupportEmail 发件人 / 联系邮箱
@@ -106,6 +112,12 @@ func main() {
 	}
 	if !c.Push.Enabled {
 		logx.Info("Push.Enabled=false，周报任务不投递")
+		return
+	}
+	// 周报已停用（owner 2026-12-30：每天最多发一封邮件，每日汇总已覆盖）。
+	// 代码与表保留 —— 回退时把这个开关打开即可。
+	if !c.Push.WeeklyDigestEnabled {
+		logx.Info("Push.WeeklyDigestEnabled=false，周报不再发信（每日汇总 cmd/daily-digest 负责）")
 		return
 	}
 	if c.Push.UnsubscribeSecret == "" {

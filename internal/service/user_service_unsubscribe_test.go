@@ -118,3 +118,94 @@ func TestUpdateUserPreferencesWorksWithoutUnsubscribeStore(t *testing.T) {
 		t.Error("new_content 应当被关掉")
 	}
 }
+
+// ────────────────────────────────────────────────────────────
+// daily_digest 的写入路径
+//
+// daily_digest 与 weekly_digest 各自独立：
+//   - 显式提交 daily_digest → 只改 daily_digest，不动 weekly_digest
+//   - 没提交 daily_digest → 不动它（保持「未设置」状态，继续享受回退）
+// ────────────────────────────────────────────────────────────
+
+func TestUpdateUserPreferencesWritesDailyDigestIndependently(t *testing.T) {
+	repo := &stubUserRepo{stored: &models.User{
+		ID: "u1",
+		Preferences: models.UserPreferences{
+			EmailNotifications: models.EmailNotificationSettings{
+				SystemUpdate: true,
+				NewContent:   true,
+				WeeklyDigest: true,
+			},
+		},
+	}}
+	svc := NewUserService(repo, nil)
+	store := &stubUnsubscribeStore{}
+	svc.SetPushRepository(store)
+
+	off := false
+	req := &UserPreferencesRequest{
+		EmailNotifications: &EmailNotificationUpdate{DailyDigest: &off},
+	}
+	if err := svc.UpdateUserPreferences(context.Background(), "u1", req); err != nil {
+		t.Fatalf("更新偏好失败: %v", err)
+	}
+
+	got := repo.stored.Preferences.EmailNotifications
+	if got.DailyDigest == nil {
+		t.Fatal("提交了 daily_digest 就应当被写入")
+	}
+	if *got.DailyDigest {
+		t.Error("daily_digest 应当被关掉")
+	}
+	// weekly_digest 不该被影响
+	if !got.WeeklyDigest {
+		t.Error("没提交 weekly_digest，不该被改掉")
+	}
+	if !got.SystemUpdate || !got.NewContent {
+		t.Error("没提交其它开关，不该被改掉")
+	}
+	// 退订联动
+	if !contains(store.added, models.UnsubscribeScopeDailyDigest) {
+		t.Errorf("应当写 daily_digest 的退订记录，实际: %v", store.added)
+	}
+	if contains(store.added, models.UnsubscribeScopeWeeklyDigest) {
+		t.Errorf("不该动 weekly_digest 的退订记录，实际: %v", store.added)
+	}
+}
+
+// 没提交 daily_digest 时，它保持「未设置」——
+// 这样「缺失回退到 weekly_digest」的语义才继续成立。
+func TestUpdateUserPreferencesLeavesDailyDigestUnsetWhenNotSubmitted(t *testing.T) {
+	repo := &stubUserRepo{stored: &models.User{
+		ID: "u1",
+		Preferences: models.UserPreferences{
+			EmailNotifications: models.EmailNotificationSettings{
+				SystemUpdate: true,
+				NewContent:   true,
+				WeeklyDigest: true,
+			},
+		},
+	}}
+	svc := NewUserService(repo, nil)
+	store := &stubUnsubscribeStore{}
+	svc.SetPushRepository(store)
+
+	off := false
+	req := &UserPreferencesRequest{
+		EmailNotifications: &EmailNotificationUpdate{NewContent: &off},
+	}
+	if err := svc.UpdateUserPreferences(context.Background(), "u1", req); err != nil {
+		t.Fatalf("更新偏好失败: %v", err)
+	}
+
+	got := repo.stored.Preferences.EmailNotifications
+	if got.DailyDigest != nil {
+		t.Error("没提交 daily_digest 时不该动它（应当保持 nil，继续享受回退）")
+	}
+	if !got.DailyDigestEnabled() {
+		t.Error("回退后应当仍然生效（weekly_digest=true）")
+	}
+	if contains(store.added, models.UnsubscribeScopeDailyDigest) {
+		t.Errorf("没提交 daily_digest 时不该写它的退订记录，实际: %v", store.added)
+	}
+}

@@ -43,7 +43,21 @@ type PushConfig struct {
 	// UnsubscribeSecret 退订 token 的签名密钥
 	UnsubscribeSecret string
 	// MaxArticlesPerEmail 单封邮件最多放几篇文章（超出部分进下一封）
+	//
+	// ⚠️ 即时邮件通道已停用（见 NewContentEmailEnabled），这个字段只在
+	// 把开关翻回 true 时才生效。
 	MaxArticlesPerEmail int
+	// NewContentEmailEnabled 即时邮件（channel=new_content）开关。
+	//
+	// 默认 false —— owner 2026-12-30 指示「每天最多发一封邮件，前一天的即可，
+	// 不能一直发」。原来的即时通道按小时桶发，一天最多 24 封。
+	// 现在邮件只走每日汇总（cmd/daily-digest，channel=daily_digest）。
+	//
+	// 这个开关保留是为了随时能回退：翻成 true 就恢复旧行为
+	// （代码与 article_digest_items 表都还在）。
+	//
+	// 关掉它不影响站内通知 —— 站内通知仍由 fanOut 实时写。
+	NewContentEmailEnabled bool
 	// BatchInterval 推送 worker 的轮询间隔
 	BatchInterval time.Duration
 	// SendConcurrency 并发发信数（单封 SMTP 往返 0.5~3 秒，串行会拖死 worker）
@@ -219,8 +233,20 @@ func (s *PushService) dryRunPublish(ctx context.Context, event models.ArticlePub
 
 // fanOut 把一篇文章分发给所有订阅用户：
 //   - 写站内通知（每人一篇，靠 dedupe_key 去重）
-//   - 邮件入队（每人一篇，靠 uk_user_article 去重）
-//   - 尝试发信（每小时最多 1 封，发不出去的留在待发队列等汇总）
+//   - 邮件入队 + 发信（仅当 NewContentEmailEnabled=true 时；默认关闭）
+//
+// 即时邮件通道为什么默认关闭（2026-12-30，owner 指示）：
+//
+//	「每天最多发一封邮件，前一天的即可，不能一直发」
+//
+// 原来的即时通道按小时桶（HourPeriod）发信，一天最多 24 封 —— 就是「一直发」。
+// 现在邮件只走每日汇总（cmd/daily-digest，channel=daily_digest），
+// 每天一封、内容是前一天的文章。
+//
+// 站内通知不受影响：它本来就是实时的，不发邮件。
+//
+// article_digest_items 表与相关代码都保留（回退要用），
+// 但开关关着时不再新增行。
 func (s *PushService) fanOut(ctx context.Context, article *models.Article) error {
 	subscribers, err := s.findSubscribers(ctx, "new_content")
 	if err != nil {
@@ -230,7 +256,8 @@ func (s *PushService) fanOut(ctx context.Context, article *models.Article) error
 	actionURL := fmt.Sprintf("/articles/%d", article.ID)
 	targetID := uint64(article.ID)
 
-	// 本轮需要发信的用户（入队成功、且不是已退订的）
+	// 本轮需要发信的用户（入队成功、且不是已退订的）。
+	// 即时邮件关着时这个列表恒为空 —— 不入队、不发信。
 	toDeliver := make([]models.User, 0, len(subscribers))
 
 	for _, user := range subscribers {
@@ -264,6 +291,12 @@ func (s *PushService) fanOut(ctx context.Context, article *models.Article) error
 		}
 
 		// ── 邮件入队 ──
+		// 即时邮件通道已停用：跳过入队与发信。
+		// article_digest_items 表保留（回退要用），但不再新增行。
+		if !s.newContentEmailEnabled() {
+			continue
+		}
+
 		// 唯一键 uk_user_article 保证同一篇文章对同一用户只入队一次
 		added, err := s.pushRepo.TryAddDigestItem(ctx, user.ID, int64(article.ID),
 			stableRank(int64(article.ID), user.ID))
@@ -283,6 +316,11 @@ func (s *PushService) fanOut(ctx context.Context, article *models.Article) error
 	// 采集器完全不受影响（这里跑在独立进程里）。
 	s.deliverUsers(ctx, toDeliver)
 	return nil
+}
+
+// newContentEmailEnabled 即时邮件通道是否启用（默认 false —— 邮件只走每日汇总）
+func (s *PushService) newContentEmailEnabled() bool {
+	return s.cfg != nil && s.cfg.NewContentEmailEnabled
 }
 
 // deliverUsers 并发给一批用户发信。
@@ -326,6 +364,12 @@ func (s *PushService) deliverUsers(ctx context.Context, users []models.User) {
 //     article_digest_items 里（delivery_id IS NULL），
 //     等下一个时间窗合并成一封汇总邮件发出。
 func (s *PushService) tryDeliverPending(ctx context.Context, user models.User) error {
+	// 即时邮件通道已停用：直接跳过，不抢额度行、不发信。
+	// （回退时把 NewContentEmailEnabled 翻成 true 就恢复旧行为。）
+	if !s.newContentEmailEnabled() {
+		return nil
+	}
+
 	// 重试封顶：同一个用户在窗口内失败太多次就别再试了
 	// （邮箱不存在这类问题重试也发不出去，只会刷日志）。
 	if s.reachedFailureCap(ctx, user.ID) {
@@ -400,6 +444,10 @@ func (s *PushService) tryDeliverPending(ctx context.Context, user models.User) e
 
 // releaseAndFail 标记投递失败并把条目释放回待发队列（供重试）。
 func (s *PushService) releaseAndFail(ctx context.Context, deliveryID uint, count int, cause error) {
+	// 即时邮件通道停用时不碰条目 —— 没有新入队的行，也不该动历史行。
+	if !s.newContentEmailEnabled() {
+		return
+	}
 	if err := s.pushRepo.ReleaseDigestItems(ctx, deliveryID); err != nil {
 		logx.Errorf("[push] 释放待发条目失败（delivery_id=%d）: %v", deliveryID, err)
 	}
@@ -515,6 +563,10 @@ func (s *PushService) loadArticles(ctx context.Context, items []models.ArticleDi
 // 否则「发不出去」的文章要一直等到下一篇新文章出现才会被带走。
 func (s *PushService) FlushOverflow(ctx context.Context) (int, error) {
 	if !s.cfg.Enabled || s.cfg.DryRun {
+		return 0, nil
+	}
+	// 即时邮件通道停用：没有待发条目要补发，也不该再发信。
+	if !s.newContentEmailEnabled() {
 		return 0, nil
 	}
 

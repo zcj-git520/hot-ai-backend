@@ -81,12 +81,18 @@ func (s *UnsubscribeService) disablePreference(ctx context.Context, userID, scop
 		user.Preferences.EmailNotifications.NewContent = false
 	case models.UnsubscribeScopeWeeklyDigest:
 		user.Preferences.EmailNotifications.WeeklyDigest = false
+	case models.UnsubscribeScopeDailyDigest:
+		// 每日汇总邮件（当前唯一的邮件通道）的退订。
+		// 显式写成 false —— 不能留 nil（nil 会回退到 weekly_digest 的值，
+		// 用户明明点了退订却又被回退打开了）。
+		user.Preferences.EmailNotifications.SetDailyDigest(false)
 	case models.UnsubscribeScopeSystemUpdate:
 		user.Preferences.EmailNotifications.SystemUpdate = false
 	case models.UnsubscribeScopeAll:
 		user.Preferences.EmailNotifications.NewContent = false
 		user.Preferences.EmailNotifications.WeeklyDigest = false
 		user.Preferences.EmailNotifications.SystemUpdate = false
+		user.Preferences.EmailNotifications.SetDailyDigest(false)
 	default:
 		return fmt.Errorf("unknown unsubscribe scope: %q", scope)
 	}

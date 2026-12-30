@@ -153,6 +153,15 @@ type DigestOptions struct {
 	SupportEmail string
 	// IsSummary true=汇总邮件（多篇），false=单篇推送
 	IsSummary bool
+	// SubjectPrefix 主题前缀（可选）。
+	// 非空时主题渲染成「<前缀>：N 篇新文章」，
+	// 用来区分不同渠道（每日汇总 vs 周报 vs 即时推送），
+	// 空时行为与之前完全一致。
+	SubjectPrefix string
+	// ExtraNote 正文末尾的补充说明（可选）。
+	// 每日汇总用它标注「另有 X 篇未列出」（超出单封上限的部分）。
+	// 空时行为与之前完全一致。
+	ExtraNote string
 }
 
 // ArticleDigestTemplate 渲染「文章推送 / 文章汇总」邮件模板。
@@ -171,7 +180,11 @@ func ArticleDigestTemplate(articles []DigestArticle, opts DigestOptions) (subjec
 	}
 
 	if opts.IsSummary {
-		subject = fmt.Sprintf("%s：%d 篇新文章", siteName, len(articles))
+		if opts.SubjectPrefix != "" {
+			subject = fmt.Sprintf("%s：%d 篇新文章", opts.SubjectPrefix, len(articles))
+		} else {
+			subject = fmt.Sprintf("%s：%d 篇新文章", siteName, len(articles))
+		}
 	} else {
 		title := ""
 		if len(articles) > 0 {
@@ -248,6 +261,12 @@ func ArticleDigestTemplate(articles []DigestArticle, opts DigestOptions) (subjec
 		b.WriteString("            </div>\n")
 	}
 
+	if opts.ExtraNote != "" {
+		b.WriteString(`            <p class="article-summary" style="margin-top: 16px;">`)
+		b.WriteString(html.EscapeString(opts.ExtraNote))
+		b.WriteString("</p>\n")
+	}
+
 	if opts.UnsubscribeURL != "" {
 		b.WriteString(`            <div class="unsubscribe-box">
                 不再想收到这类邮件？<a href="`)
@@ -294,6 +313,9 @@ func ArticleDigestTemplate(articles []DigestArticle, opts DigestOptions) (subjec
 			t.WriteString(fmt.Sprintf("  链接：%s\n", a.URL))
 		}
 		t.WriteString("\n")
+	}
+	if opts.ExtraNote != "" {
+		t.WriteString(opts.ExtraNote + "\n\n")
 	}
 	if opts.UnsubscribeURL != "" {
 		t.WriteString(fmt.Sprintf("不再想收到这类邮件？点击退订（立即生效）：%s\n", opts.UnsubscribeURL))

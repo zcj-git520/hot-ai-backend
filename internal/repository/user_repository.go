@@ -195,7 +195,7 @@ func (r *userRepository) GetUserCount() (int64, error) {
 
 // FindSubscribers 查找开启了某个邮件通知开关的活跃用户（按 ID 分页扫）。
 //
-// channel 取值：new_content / weekly_digest / system_update
+// channel 取值：new_content / weekly_digest / system_update / daily_digest
 //
 // 实现要点：
 //   - preferences 是 JSON 列，用 JSON_UNQUOTE(JSON_EXTRACT(...)) 取值判断开关。
@@ -206,6 +206,7 @@ func (r *userRepository) GetUserCount() (int64, error) {
 //     —— 那样会一个人都选不出来。JSON_UNQUOTE 在两边都返回字符串 'true'，
 //     再跟字符串 'true' 比，行为一致。
 //   - 开关缺失等同于关闭：JSON_EXTRACT 返回 NULL，条件不成立。
+//     ⚠️ 但 daily_digest 是例外 —— 见 dailyDigestSubscriberCondition。
 //   - 不按 email_verified 过滤：邮箱验证链路是半成品
 //     （AuthService.SendVerificationEmail 只打日志不发信），
 //     该字段大面积为 false，拿它当过滤条件会一个人都选不出来。
@@ -214,10 +215,10 @@ func (r *userRepository) GetUserCount() (int64, error) {
 func (r *userRepository) FindSubscribers(ctx context.Context, channel string, afterID string, limit int) ([]models.User, error) {
 	var users []models.User
 
-	// JSON 路径是拼进 SQL 字面量的，不能用 ? 占位符
+	// 条件是拼进 SQL 字面量的，不能用 ? 占位符
 	// （? 在 JSON 路径里会被当成绑定参数占位符）。所以先做白名单映射，
-	// 保证拼进去的永远是三个固定字面量之一。
-	jsonPath, ok := subscriberJSONPaths[channel]
+	// 保证拼进去的永远是固定字面量之一。
+	condition, ok := subscriberConditions[channel]
 	if !ok {
 		return nil, fmt.Errorf("unsupported notification channel: %q", channel)
 	}
@@ -225,7 +226,7 @@ func (r *userRepository) FindSubscribers(ctx context.Context, channel string, af
 	query := r.db.WithContext(ctx).Model(&models.User{}).
 		Where("status = ?", models.UserStatusActive).
 		Where("email IS NOT NULL AND email <> ''").
-		Where(fmt.Sprintf("JSON_UNQUOTE(JSON_EXTRACT(preferences, '%s')) = 'true'", jsonPath)).
+		Where(condition).
 		Order("id ASC")
 
 	if afterID != "" {
@@ -239,14 +240,53 @@ func (r *userRepository) FindSubscribers(ctx context.Context, channel string, af
 	return users, err
 }
 
-// subscriberJSONPaths 邮件通知开关 → users.preferences 里的 JSON 路径白名单。
+// subscriberConditions 邮件通知开关 → users.preferences 上的 SQL 判定条件白名单。
 //
-// 只允许这三个值进 SQL 字面量（防注入）。
-var subscriberJSONPaths = map[string]string{
-	"new_content":   "$.email_notifications.new_content",
-	"weekly_digest": "$.email_notifications.weekly_digest",
-	"system_update": "$.email_notifications.system_update",
+// 只允许这些固定字面量进 SQL（防注入）。
+var subscriberConditions = map[string]string{
+	"new_content":   "JSON_UNQUOTE(JSON_EXTRACT(preferences, '$.email_notifications.new_content')) = 'true'",
+	"weekly_digest": "JSON_UNQUOTE(JSON_EXTRACT(preferences, '$.email_notifications.weekly_digest')) = 'true'",
+	"system_update": "JSON_UNQUOTE(JSON_EXTRACT(preferences, '$.email_notifications.system_update')) = 'true'",
+	// daily_digest：见 dailyDigestSubscriberCondition 的注释。
+	"daily_digest": dailyDigestSubscriberCondition,
+	// daily_digest_legacy：回退链多带上 new_content（见 legacyDailyDigestSubscriberCondition）。
+	"daily_digest_legacy": legacyDailyDigestSubscriberCondition,
 }
+
+// dailyDigestSubscriberCondition daily_digest 开关的 SQL 判定条件。
+//
+// daily_digest 是后加的开关，存量用户的 preferences JSON 里根本没有这个键。
+// 如果只判 daily_digest = 'true'，存量用户会被静默当成「没订阅」——
+// 那些之前勾了 weekly_digest 的人会突然收不到邮件了。
+//
+// 所以口径是：
+//
+//	daily_digest 显式为 true        → 订阅
+//	daily_digest 缺失（键不存在）    → 回退到 weekly_digest 的值
+//	daily_digest 显式为 false       → 不订阅（用户明确关掉了，不回退）
+//
+// 「缺失」用 JSON_EXTRACT(...) IS NULL 判定：
+// 路径不存在时 MySQL/MariaDB 都返回 SQL NULL；
+// 而值是 JSON null 时返回的是 JSON null（不是 SQL NULL），
+// 但我们写回时用 omitempty 保证不会产生 JSON null（见 models.EmailNotificationSettings）。
+const dailyDigestSubscriberCondition = `(JSON_UNQUOTE(JSON_EXTRACT(preferences, '$.email_notifications.daily_digest')) = 'true'` +
+	` OR (JSON_EXTRACT(preferences, '$.email_notifications.daily_digest') IS NULL` +
+	` AND JSON_UNQUOTE(JSON_EXTRACT(preferences, '$.email_notifications.weekly_digest')) = 'true'))`
+
+// legacyDailyDigestSubscriberCondition daily_digest 的「宽口径」判定条件。
+//
+// 与 dailyDigestSubscriberCondition 的唯一区别：回退链里多带上 new_content。
+//
+// 为什么需要它：改造前，邮件由 new_content（按小时发）与 weekly_digest（按周发）
+// 两个开关控制。有些用户只勾了 new_content、没勾过 weekly_digest ——
+// 按窄口径他们会「彻底收不到邮件」（邮件停了、汇总也没开）。
+//
+// 这个口径只在 daily-digest 显式配置开启时使用（默认关闭），
+// 避免把「只想要站内通知」的用户拉进邮件收件人名单。
+const legacyDailyDigestSubscriberCondition = `(JSON_UNQUOTE(JSON_EXTRACT(preferences, '$.email_notifications.daily_digest')) = 'true'` +
+	` OR (JSON_EXTRACT(preferences, '$.email_notifications.daily_digest') IS NULL` +
+	` AND (JSON_UNQUOTE(JSON_EXTRACT(preferences, '$.email_notifications.weekly_digest')) = 'true'` +
+	` OR JSON_UNQUOTE(JSON_EXTRACT(preferences, '$.email_notifications.new_content')) = 'true')))`
 
 // GetUsers 获取用户列表（分页、筛选）
 func (r *userRepository) GetUsers(page, pageSize int, role, status string) ([]models.User, int64, error) {
